@@ -1,0 +1,21 @@
+<?php
+declare(strict_types=1);
+$root=dirname(__DIR__);
+require $root.'/includes/version.php';
+$check=static function(bool $pass,string $reason):void {if(!$pass){fwrite(STDERR,"FAIL: $reason\n");exit(1);}};
+$header=file_get_contents($root.'/includes/header.php');
+$footer=file_get_contents($root.'/includes/footer.php');
+$teacherMenu=file_get_contents($root.'/includes/teacher_bottom_nav.php');
+$css=file_get_contents($root.'/assets/css/app.css');
+$home=file_get_contents($root.'/teacher/index.php');
+$check(version_compare(APP_VERSION,'7.8.3','>='),'version');
+$check(str_contains($header,"require __DIR__ . '/teacher_bottom_nav.php'"),'render menu in shared header');
+$check(strpos($header,"require __DIR__ . '/teacher_bottom_nav.php'") < strpos($header,'<main id="main-content"'),'render menu before content');
+$check(!str_contains($footer,'teacher-bottom-nav'),'no duplicate navigation in footer');
+$check(str_contains($teacherMenu,'aria-label="دسترسی سریع دبیر"'),'navigation a11y label');
+$check(substr_count($teacherMenu,'<a href=')===5,'five bottom navigation links');
+$check(str_contains($teacherMenu,"['index.php','attendance.php']"),'schedule tab active on teacher index and attendance');
+$check(str_contains($home,"require __DIR__ . '/../includes/header.php'"),'teacher dashboard includes shared header');
+$check(str_contains($css,'body.teacher-shell > .teacher-bottom-nav'),'position scope');
+$check(str_contains($css,'@media (max-width:860px)'),'mobile nav breakpoint');
+echo "PASS V7.6.2 teacher navigation structural checks\n";

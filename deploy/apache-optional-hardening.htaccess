@@ -1,0 +1,9 @@
+# Optional additional Apache rules to merge into the root .htaccess.
+# Deployment-specific: when running under a subfolder, test these rules on staging.
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteRule ^(?:config|database|includes|tests|deploy)/ - [F,L,NC]
+</IfModule>
+<FilesMatch "\.(?:sql|md|bak|log|env|ini)$">
+Require all denied
+</FilesMatch>

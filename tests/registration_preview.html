@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="robots" content="noindex,nofollow"><title>ثبت‌نام دانش‌آموز | حضور و غیاب هنرستان</title>
+<link rel="stylesheet" href="../assets/css/app.css?v=15.0"><script src="../assets/js/registration.js?v=15.0" defer></script></head>
+<body class="registration-page registration-v73">
+<main class="registration-wrap">
+<header class="registration-header"><div class="brand-mark" aria-hidden="true">ح</div><div><h1>فعال‌سازی پنل دانش‌آموز</h1><p>سریع، امن و ویژه موبایل</p></div></header>
+<div class="registration-steps" aria-label="مراحل ثبت‌نام">
+<div class="registration-step done" ><span>۱</span><small>شناسایی</small></div><div class="registration-step active" aria-current="step"><span>۲</span><small>موبایل</small></div><div class="registration-step " ><span>۳</span><small>تکمیل</small></div></div>
+<section class="registration-card">
+<h2>تأیید موبایل</h2><p class="help-text">شماره در دسترس خود یا ولی را با پیامک تأیید کنید.</p>
+<form method="post" autocomplete="off"><input type="hidden" name="_csrf" value="test"><input type="hidden" name="action" value="verify">
+<div class="field full"><label for="otp">کد پیامکی ۶ رقمی</label><input id="otp" name="otp" inputmode="numeric" pattern="[0-9۰-۹٠-٩]{6}" maxlength="6" autocomplete="one-time-code" required autofocus placeholder="- - - - - -"></div>
+<button class="btn registration-primary" type="submit">تأیید و ادامه</button></form>
+<div class="registration-resend-line" data-resend-timer data-remaining="45">
+<span data-countdown-label aria-live="polite"></span>
+<details class="registration-edit"><summary>ویرایش شماره یا ارسال مجدد</summary>
+<form method="post" autocomplete="off"><input type="hidden" name="_csrf" value="test"><input type="hidden" name="action" value="send"><div class="registration-fields"><div class="field full"><label for="mobile">شماره موبایل</label><input id="mobile" name="mobile" type="tel" inputmode="tel" maxlength="16" required value="09121112233"></div>
+<div class="field full"><label for="mobile_owner">صاحب شماره</label><select id="mobile_owner" name="mobile_owner"><option value="student" selected>دانش‌آموز</option><option value="guardian" >یکی از اولیا</option></select></div></div><button type="submit" class="btn secondary registration-primary" data-resend-button disabled>درخواست کد جدید</button></form>
+</details></div>
+<div class="registration-bottom-actions">
+<form method="post"><input type="hidden" name="_csrf" value="test"><input type="hidden" name="action" value="restart"><button class="registration-link" type="submit" onclick="return confirm('اطلاعات تأییدشده این ثبت‌نام پاک می‌شود. ادامه می‌دهید؟')">شروع دوباره</button></form>
+</div><div class="registration-return"><a href="login.php">ورود به حساب موجود</a></div>
+</section><footer class="registration-footer">حضور و غیاب هنرستان · خدمات آموزشی</footer>
+</main></body></html>
