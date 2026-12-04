@@ -15,6 +15,8 @@ $navUser = current_user();
 $isStudentView = ($navUser['role'] ?? '') === 'student';
 $isTeacherView = ($navUser['role'] ?? '') === 'teacher';
 $teacherCurrentPage=basename((string)($_SERVER['SCRIPT_NAME']??''));
+require_once __DIR__.'/finance_visibility.php';
+$studentFinanceEnabled=$isStudentView && finance_student_enabled($pdo);
 $adminMenuGroups = [
  'ساختار آموزشی' => [
    ['admin/academic_years.php','سال تحصیلی'], ['admin/majors.php','رشته‌ها'], ['admin/programs.php','پایه‌ها و رشته‌ها'],
@@ -33,10 +35,23 @@ $adminMenuGroups = [
    ['admin/legacy_sessions.php','سوابق قدیمی'],
  ],
  'ارزشیابی و انضباط' => [
+   ['admin/assessments.php','برنامه آزمون‌ها و ارزشیابی‌ها'],
    ['admin/course_grades.php','گزارش نمرات درسی'], ['admin/discipline.php','مدیریت انضباط'],
    ['admin/discipline_categories.php','تعریف موارد انضباطی'], ['admin/discipline_scopes.php','مجوزهای انضباطی'],
  ],
+ 'امور مالی' => [
+   ['admin/finance_rules.php','تعرفه‌ها و انتشار هزینه'],
+   ['admin/finance_student.php','پرونده مالی'],
+   ['admin/finance_payments.php','دریافت‌ها'],
+   ['admin/finance_receipt.php','رسیدهای مالی'],
+   ['admin/finance_adjustments.php','تخفیف و معافیت'],
+   ['admin/finance_refunds.php','استرداد'],
+   ['admin/finance_reports.php','گزارش‌های مالی'],
+   ['admin/finance_settings.php','نمایش مالی دانش‌آموزان'],
+ ],
  'ابزارهای سامانه' => [
+   ['admin/bulk_reset.php','پاک‌سازی گروهی آزمایشی'],
+   ['admin/login_history.php','تاریخچه ورود کاربران'],
    ['admin/audit_log.php','تاریخچه تغییرات'], ['admin/readiness.php','وضعیت آمادگی'],
    ['admin/data_cleanup.php','پاک‌سازی اطلاعات'],
    ['admin/data_export.php','خروجی انتخابی اطلاعات'], ['admin/data_backup.php','پشتیبان و بازیابی'],
@@ -97,10 +112,12 @@ if ($studentCurrentPage === 'index.php' && !str_contains((string)($_SERVER['SCRI
             </details>
             <?php endforeach; ?>
         <?php elseif ($navUser['role'] === 'student'): ?>
+            <?php if ($studentFinanceEnabled): ?><a href="<?=e(url('student/finance.php'))?>" <?= $studentCurrentPage==='finance.php'?'aria-current="page"':'' ?>>وضعیت مالی من</a><?php endif; ?>
             <a href="<?= e(url('student/subjects.php')) ?>"<?= $studentCurrentPage === 'subjects.php' ? ' aria-current="page"' : '' ?>>درس‌های من</a>
             <a href="<?= e(url('student/schedule.php')) ?>"<?= $studentCurrentPage === 'schedule.php' ? ' aria-current="page"' : '' ?>>برنامه هفتگی</a>
             <a href="<?= e(url('student/attendance.php')) ?>"<?= $studentCurrentPage === 'attendance.php' ? ' aria-current="page"' : '' ?>>حضور و غیاب من</a>
             <a href="<?= e(url('student/password.php')) ?>"<?= $studentCurrentPage === 'password.php' ? ' aria-current="page"' : '' ?>>حساب من</a>
+            <a href="<?= e(url('student/assessments.php')) ?>"<?= $studentCurrentPage === 'assessments.php' ? ' aria-current="page"' : '' ?>>آزمون‌ها و ارزشیابی‌ها</a>
             <a href="<?= e(url('student/grades.php')) ?>"<?= $studentCurrentPage === 'grades.php' ? ' aria-current="page"' : '' ?>>نمرات من</a>
             <a href="<?= e(url('student/discipline.php')) ?>"<?= $studentCurrentPage === 'discipline.php' ? ' aria-current="page"' : '' ?>>انضباط من</a>
             <a href="<?= e(url('student/guardian_contact.php')) ?>"<?= $studentCurrentPage === 'guardian_contact.php' ? ' aria-current="page"' : '' ?>>اطلاعات ولی</a>
@@ -109,6 +126,7 @@ if ($studentCurrentPage === 'index.php' && !str_contains((string)($_SERVER['SCRI
             <?php foreach(admin_permission_catalog() as $adminKey=>$catalogItem): if(admin_can_permission($pdo,$navUser,$adminKey)): ?><a href="<?=e(url('admin/'.$catalogItem[1][0]))?>">امور اجرایی</a><?php break; endif; endforeach; ?>
             <?php endif; ?>
             <a href="<?= e(url('teacher/index.php')) ?>" <?= in_array($teacherCurrentPage,['index.php','attendance.php'],true) ? 'aria-current="page"' : '' ?>>برنامه هفتگی من</a>
+            <a href="<?=e(url('teacher/password.php'))?>" <?= $teacherCurrentPage === 'password.php' ? 'aria-current="page"' : '' ?>>تغییر رمز</a>
             <a href="<?= e(url('teacher/workload.php')) ?>" <?= $teacherCurrentPage === 'workload.php' ? 'aria-current="page"' : '' ?>>ساعات تدریس هفتگی من</a>
             <a href="<?= e(url('teacher/personnel.php')) ?>" <?= $teacherCurrentPage === 'personnel.php' ? 'aria-current="page"' : '' ?>>حضور پرسنل و زیرمجموعه‌ها</a>
             <a href="<?= e(url('teacher/grades.php')) ?>" <?= $teacherCurrentPage === 'grades.php' ? 'aria-current="page"' : '' ?>>ثبت نمرات درسی</a>

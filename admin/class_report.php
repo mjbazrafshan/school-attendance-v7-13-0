@@ -56,7 +56,7 @@ $detailSql = "SELECT ses.session_date,ses.session_no,(SELECT ts.shift FROM teach
 $detailStmt = $pdo->prepare($detailSql);
 $detailStmt->execute($baseParams);
 $detailRows = $detailStmt->fetchAll();
-$teachers = $pdo->query("SELECT u.id,u.first_name,u.last_name FROM users u JOIN personnel_profiles pp ON pp.user_id=u.id JOIN personnel_positions p ON p.id=pp.position_id WHERE u.role='teacher' AND p.title IN ('دبیر','هنرآموز') ORDER BY u.last_name,u.first_name")->fetchAll();
+$teachers = $pdo->query("SELECT u.id,u.first_name,u.last_name FROM users u JOIN personnel_profiles pp ON pp.user_id=u.id JOIN personnel_positions p ON p.id=pp.position_id WHERE u.role='teacher' AND p.title IN ('دبیر','هنرآموز','هنر آموز','هنر‌آموز') ORDER BY u.last_name,u.first_name")->fetchAll();
 $exportParams = ['class_id'=>$classId];
 if ($filters['date_from'] !== '') $exportParams['date_from'] = $filters['date_from'];
 if ($filters['date_to'] !== '') $exportParams['date_to'] = $filters['date_to'];

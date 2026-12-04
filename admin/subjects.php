@@ -170,7 +170,7 @@ require __DIR__.'/../includes/header.php';
                     <td><?= number_format((int)$r['program_count']) ?></td>
                     <td><?= number_format((int)$r['assign_count']) ?></td>
                     <td><?= $r['active'] ? '<span class="badge success">فعال</span>' : '<span class="badge">غیرفعال</span>' ?></td>
-                    <td><a class="btn secondary small" href="<?= e(url('admin/subjects.php?edit='.$r['id'])) ?>">ویرایش</a> <form class="inline-form" method="post"><?= csrf_field() ?><input type="hidden" name="action" value="toggle"><input type="hidden" name="id" value="<?= $r['id'] ?>"><button class="btn small secondary" type="submit"><?= $r['active'] ? 'غیرفعال‌سازی' : 'فعال‌سازی' ?></button></form></td>
+                    <td><a class="btn secondary small" href="<?= e(url('admin/subjects.php?edit='.$r['id'])) ?>">ویرایش</a> <form class="inline-form" method="post"><?= csrf_field() ?><input type="hidden" name="action" value="toggle"><input type="hidden" name="id" value="<?= $r['id'] ?>"><button class="btn small secondary" type="submit"><?= $r['active'] ? 'غیرفعال‌سازی' : 'فعال‌سازی' ?></button></form> <?php if((current_user()['role']??'')==='admin'):?><a class="btn secondary small" href="<?=e(url('admin/data_cleanup.php?type=subject&id='.(int)$r['id']))?>" title="بررسی وابستگی‌ها و تأیید حذف">حذف</a><?php endif;?></td>
                 </tr>
             <?php endforeach; ?>
             <?php if (!$rows): ?><tr><td colspan="8" class="empty">درسی ثبت نشده است.</td></tr><?php endif; ?>

@@ -64,7 +64,7 @@ if($id>0){
  if($type==='class' && $target)$target['entity_name']=school_class_label($target).' · '.$target['class_code'];
  if($target){
   try {if($type==='student')$counts=cleanup_student_counts($pdo,$id);else $blockers=cleanup_blockers($pdo,$type,$id);if($type==='teacher'){$teacherCounts=cleanup_test_teacher_preview($pdo,$id);$teacherShared=cleanup_test_teacher_shared($pdo,$id);}}
-  catch(Throwable $e){set_flash('error','امکان بررسی وابستگی‌ها وجود ندارد. فایل ارتقای نسخه ۷.۴ را اجرا کنید.');$target=null;}
+  catch(Throwable $e){set_flash('error','بررسی وابستگی‌ها با خطا مواجه شد. سلامت دیتابیس و کامل‌بودن ارتقاها را بررسی کنید؛ برای ایمنی، حذف متوقف شد.');$target=null;}
  }
 }
 $recent=$pdo->query('SELECT d.entity_type,d.entity_id,d.operation,d.performed_at,u.first_name,u.last_name FROM administrative_deletions d JOIN users u ON u.id=d.performed_by ORDER BY d.id DESC LIMIT 30')->fetchAll();
@@ -87,6 +87,9 @@ require __DIR__.'/../includes/header.php';
 <div class="table-wrap"><table><thead><tr><th>مجموعه مرتبط</th><th>تعداد</th></tr></thead><tbody><?php foreach($counts as $label=>$count):?><tr><td><?=e($label)?></td><td><?=(int)$count?></td></tr><?php endforeach;?></tbody></table></div>
 <?php elseif($blockers):?><div class="alert alert-warning"><strong>حذف در این وضعیت مجاز نیست.</strong> اطلاعات مرتبط: <?php foreach($blockers as $key=>$count):?><?=e($key)?> (<?=(int)$count?>)، <?php endforeach;?> ابتدا وابستگی‌ها را از قسمت مربوط اصلاح کن.</div>
 <?php else:?><div class="alert alert-info">وابستگیِ مانع حذف پیدا نشد؛ بررسی نهایی هنگام ثبت درخواست و داخل تراکنش تکرار می‌شود.</div><?php endif;?>
+<?php if(!$blockers && $type!=='student' && cleanup_generated_children($type)):?>
+<div class="note">با حذف این رکورد، فقط ارتباطات وابستهٔ تعریف‌شده (مانند نگاشت درس به پایه/رشته یا برنامه آزمون) نیز در همان تراکنش حذف می‌شوند. سوابق حضور، نمرات، کلاس‌ها و امور مالی دست‌نخورده می‌مانند.</div>
+<?php endif;?>
 <form method="post" onsubmit="return confirm('حذف قطعی و غیرقابل بازگشت است. مطمئن هستید؟')"><?=csrf_field()?><input type="hidden" name="entity_type" value="<?=e($type)?>"><input type="hidden" name="entity_id" value="<?=(int)$id?>">
 <?php if($type==='student'):?><label class="checkbox-row" style="display:flex;gap:10px;align-items:center;margin:14px 0"><input type="checkbox" name="purge_history" value="1"><span><strong>اجازه حذف کامل سوابق حضور و انضباط دانش‌آموز</strong> — فقط برای اطلاعات آزمایشی و با آگاهی از تغییر گزارش‌ها</span></label><?php endif;?>
 <div class="form-grid"><div class="field"><label>برای تأیید دقیقاً بنویس: <code><?=e('DELETE '.$id)?></code></label><input name="confirm" required autocomplete="off" dir="ltr" placeholder="<?=e('DELETE '.$id)?>"></div><div class="field"><label>رمز عبور مدیر</label><input name="password" type="password" autocomplete="current-password" required></div></div>
@@ -118,5 +121,5 @@ require __DIR__.'/../includes/header.php';
 <?php endif;?>
 </section>
 <?php endif;?>
-<section class="card"><h2>۳۰ حذف اخیر</h2><div class="table-wrap"><table><thead><tr><th>زمان</th><th>نوع</th><th>شناسه</th><th>اجراکننده</th></tr></thead><tbody><?php foreach($recent as $row):?><tr><td><?=e($row['performed_at'])?></td><td><?=e($entities[$row['entity_type']]['title']??$row['entity_type'])?></td><td><?=(int)$row['entity_id']?></td><td><?=e($row['first_name'].' '.$row['last_name'])?></td></tr><?php endforeach;?></tbody></table></div></section>
+<section class="card"><h2>۳۰ حذف اخیر</h2><div class="table-wrap"><table><thead><tr><th>زمان</th><th>نوع</th><th>شناسه</th><th>اجراکننده</th></tr></thead><tbody><?php foreach($recent as $row):?><tr><td><?=e(jalali_date_display(substr((string)$row['performed_at'],0,10)).' · '.substr((string)$row['performed_at'],11,5))?></td><td><?=e($entities[$row['entity_type']]['title']??$row['entity_type'])?></td><td><?=(int)$row['entity_id']?></td><td><?=e($row['first_name'].' '.$row['last_name'])?></td></tr><?php endforeach;?></tbody></table></div></section>
 <?php require __DIR__.'/../includes/footer.php'; ?>

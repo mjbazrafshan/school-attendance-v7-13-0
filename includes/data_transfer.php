@@ -77,6 +77,7 @@ function transfer_section(string $table): array
         'data_transfer_events'=>['مجوزها و تاریخچه','تاریخچه پشتیبان‌گیری'],
     ];
     if (isset($named[$table])) return $named[$table];
+    if (str_starts_with($table,'finance_')) return ['امور مالی',str_replace('_',' ',$table)];
     if (str_contains($table,'registration') || str_contains($table,'guardian') || str_contains($table,'student_')) return ['دانش‌آموزان',str_replace('_',' ',$table)];
     if (str_contains($table,'attendance')) return ['حضور و غیاب',str_replace('_',' ',$table)];
     if (str_contains($table,'discipline') || str_contains($table,'course_')) return ['نمرات و انضباط',str_replace('_',' ',$table)];

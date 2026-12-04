@@ -50,7 +50,7 @@ $classStmt->execute($classParams);
 $classRows = $classStmt->fetchAll();
 
 $classes = $pdo->query('SELECT c.id,c.name,c.code,g.name grade_name,m.title major_title,ay.name year_name FROM school_classes c JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id JOIN academic_years ay ON ay.id=c.academic_year_id ORDER BY ay.is_current DESC,ay.id DESC,g.sort_order,m.title,c.name')->fetchAll();
-$teachers = $pdo->query("SELECT u.id,u.first_name,u.last_name FROM users u JOIN personnel_profiles pp ON pp.user_id=u.id JOIN personnel_positions p ON p.id=pp.position_id WHERE u.role='teacher' AND p.title IN ('دبیر','هنرآموز') ORDER BY u.last_name,u.first_name")->fetchAll();
+$teachers = $pdo->query("SELECT u.id,u.first_name,u.last_name FROM users u JOIN personnel_profiles pp ON pp.user_id=u.id JOIN personnel_positions p ON p.id=pp.position_id WHERE u.role='teacher' AND p.title IN ('دبیر','هنرآموز','هنر آموز','هنر‌آموز') ORDER BY u.last_name,u.first_name")->fetchAll();
 $exportParams = array_filter(['date_from'=>$filters['date_from'],'date_to'=>$filters['date_to'],'class_id'=>$filters['class_id'],'teacher_id'=>$filters['teacher_id']], static fn($v) => $v !== '' && $v !== 0);
 $exportUrl = url('admin/export_report.php?'.http_build_query($exportParams));
 require __DIR__.'/../includes/header.php';

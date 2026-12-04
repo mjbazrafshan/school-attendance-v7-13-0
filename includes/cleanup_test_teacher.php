@@ -137,6 +137,7 @@ function cleanup_test_teacher_execute(PDO $pdo, int $adminId, int $teacherId): a
             'DELETE j FROM course_grade_audit j JOIN teaching_assignments a ON a.id=j.assignment_id WHERE a.teacher_user_id=? AND a.co_teacher_user_id IS NULL',
             'DELETE m FROM course_marks m JOIN course_assessments c ON c.id=m.assessment_id JOIN teaching_assignments a ON a.id=c.assignment_id WHERE a.teacher_user_id=? AND a.co_teacher_user_id IS NULL',
             'DELETE j FROM course_grade_adjustments j JOIN teaching_assignments a ON a.id=j.assignment_id WHERE a.teacher_user_id=? AND a.co_teacher_user_id IS NULL',
+            'DELETE p FROM course_assessment_plans p JOIN course_assessments c ON c.id=p.assessment_id JOIN teaching_assignments a ON a.id=c.assignment_id WHERE a.teacher_user_id=? AND a.co_teacher_user_id IS NULL',
             'DELETE c FROM course_assessments c JOIN teaching_assignments a ON a.id=c.assignment_id WHERE a.teacher_user_id=? AND a.co_teacher_user_id IS NULL',
             'DELETE s FROM attendance_sessions s JOIN teaching_assignments a ON a.id=s.assignment_id WHERE a.teacher_user_id=? AND a.co_teacher_user_id IS NULL',
             'DELETE t FROM teaching_schedule t JOIN teaching_assignments a ON a.id=t.assignment_id WHERE a.teacher_user_id=? AND a.co_teacher_user_id IS NULL',

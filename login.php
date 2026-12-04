@@ -10,6 +10,7 @@
 
 require __DIR__ . '/includes/app.php';
 require __DIR__ . '/includes/auth_security.php';
+require_once __DIR__ . '/includes/login_history.php';
 require __DIR__ . '/includes/login_captcha.php';
 require_once __DIR__.'/includes/panel_activation.php';
 if (current_user()) redirect('index.php');
@@ -35,7 +36,8 @@ if (is_post()) {
         $error='پاسخ کد امنیتی صحیح نیست. دوباره تلاش کنید.';
     } else {
         $stmt = $pdo->prepare('SELECT u.id,u.username,u.password_hash,u.role,u.active,
-            sa.student_id,sa.auth_version,st.active AS student_active FROM users u
+            sa.student_id,sa.auth_version,st.active AS student_active,COALESCE(pps.auth_version,1) AS staff_auth_version FROM users u
+            LEFT JOIN personnel_password_state pps ON pps.user_id=u.id
             LEFT JOIN student_accounts sa ON sa.user_id=u.id
             LEFT JOIN students st ON st.id=sa.student_id
             WHERE u.username=? LIMIT 1');
@@ -52,7 +54,9 @@ if (is_post()) {
             $_SESSION['user_id'] = (int)$record['id'];
                     $_SESSION['_security_generation']=security_current_generation($pdo);
             if($record['role']==='student') $_SESSION['_student_auth_version']=(int)$record['auth_version'];
+            if($record['role']==='teacher') $_SESSION['_staff_auth_version']=(int)$record['staff_auth_version'];
             $_SESSION['_auth_since'] = $_SESSION['_last_seen'] = time();
+            login_history_record($pdo,(int)$record['id'],(string)$record['role'],'password');
             redirect('index.php');
         }
         login_rate_failure($pdo,$keys);

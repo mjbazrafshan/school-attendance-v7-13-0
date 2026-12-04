@@ -230,10 +230,12 @@ function current_user(): ?array
     if ($id < 1) return null;
     $stmt = $pdo->prepare('SELECT u.id, u.username, u.role, u.first_name, u.last_name, u.active,
         pp.manager_user_id,pp.position_id,pos.title AS position_title, pp.custom_position_title,
-        sa.student_id, sa.must_change_password, sa.auth_version, st.active AS student_active
+        sa.student_id, sa.must_change_password, sa.auth_version, st.active AS student_active,
+        COALESCE(pps.auth_version,1) AS staff_auth_version,COALESCE(pps.must_change_password,0) AS staff_must_change_password
         FROM users u
         LEFT JOIN personnel_profiles pp ON pp.user_id=u.id
         LEFT JOIN personnel_positions pos ON pos.id=pp.position_id
+        LEFT JOIN personnel_password_state pps ON pps.user_id=u.id
         LEFT JOIN student_accounts sa ON sa.user_id=u.id
         LEFT JOIN students st ON st.id=sa.student_id
         WHERE u.id=? LIMIT 1');
@@ -241,6 +243,7 @@ function current_user(): ?array
     $result = $stmt->fetch();
     if (!$result || (int)$result['active'] !== 1 ||
         !in_array($result['role'], ['admin','teacher','student'], true) ||
+        ($result['role']==='teacher' && (int)($_SESSION['_staff_auth_version'] ?? 0)!==(int)$result['staff_auth_version']) ||
         ($result['role']==='student' &&
          ((int)($result['student_id'] ?? 0)<1 || (int)($result['student_active'] ?? 0)!==1 ||
           (int)($_SESSION['_student_auth_version'] ?? 0)!==(int)($result['auth_version'] ?? -1)))) {
@@ -274,6 +277,7 @@ function require_admin(): array
 {
     $user = require_login();
     global $pdo;
+    if (($user['role']??'')==='teacher' && (int)($user['staff_must_change_password']??0)===1) redirect('teacher/password.php');
     // Never grant an admin endpoint merely because its navigation link is visible.
     // Authorization derives from the actual requested PHP path on every request.
     $path=(string)($_SERVER['SCRIPT_NAME'] ?? '');
@@ -296,13 +300,14 @@ function require_admin(): array
  * خروجی/قرارداد: array؛ برای خطاهای دامنه ممکن است RuntimeException صادر شود.
  * فایل و ارتباطات: includes/app.php؛ مصرف‌کنندگان را در docs/FUNCTION_REFERENCE_FA.md بیابید.
  */
-function require_teacher(): array
+function require_teacher(bool $allowPasswordPage = false): array
 {
     $user = require_login();
     if ($user['role'] !== 'teacher') {
         http_response_code(403);
         exit('این بخش مخصوص دبیران است.');
     }
+    if (!$allowPasswordPage && (int)($user['staff_must_change_password']??0)===1) redirect('teacher/password.php');
     return $user;
 }
 

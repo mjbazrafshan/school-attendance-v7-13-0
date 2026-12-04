@@ -192,6 +192,11 @@ function course_grade_update_assessment(PDO $pdo,array $actor,int $assessmentId,
         $q=$pdo->prepare('SELECT * FROM course_assessments WHERE id=? FOR UPDATE');$q->execute([$assessmentId]);$a=$q->fetch();
         if(!$a)throw new RuntimeException('ارزشیابی یافت نشد.');
         course_grade_lock_assignment($pdo,$actor,(int)$a['assignment_id']);
+        // A manager-published or cancelled assessment cannot be silently edited by staff.
+        $plan=$pdo->prepare('SELECT status FROM course_assessment_plans WHERE assessment_id=?');
+        $plan->execute([$assessmentId]);
+        $planState=$plan->fetchColumn();
+        if($planState==='published' || $planState==='cancelled')throw new RuntimeException('آزمون منتشر یا لغوشده فقط از بخش مدیریت آزمون‌ها قابل ویرایش است.');
         $q=$pdo->prepare("SELECT COUNT(*) FROM course_grade_audit WHERE assessment_id=? AND action IN ('mark_set','mark_clear')");$q->execute([$assessmentId]);
         if((int)$q->fetchColumn()>0)throw new RuntimeException('این ارزشیابی سابقه ثبت نمره دارد؛ مشخصات آن برای حفظ صحت تاریخچه ثابت می‌ماند.');
         $pdo->prepare('UPDATE course_assessments SET title=?,assessment_type=?,held_on=?,max_score=?,weight=? WHERE id=?')->execute([$title,$type,$date,$max,$w,$assessmentId]);
@@ -214,6 +219,9 @@ function course_grade_save_marks(PDO $pdo,array $actor,int $assessmentId,array $
         $q=$pdo->prepare('SELECT * FROM course_assessments WHERE id=? FOR UPDATE');$q->execute([$assessmentId]);$assessment=$q->fetch();
         if(!$assessment)throw new RuntimeException('ارزشیابی پیدا نشد.');
         $assignment=course_grade_lock_assignment($pdo,$actor,(int)$assessment['assignment_id']);
+        $plan=$pdo->prepare('SELECT status FROM course_assessment_plans WHERE assessment_id=?');
+        $plan->execute([$assessmentId]);
+        if($plan->fetchColumn()==='cancelled')throw new RuntimeException('ثبت نمره برای آزمون لغوشده مجاز نیست.');
         if((string)$assessment['held_on']>date('Y-m-d'))throw new RuntimeException('ثبت نمره برای آزمونی که هنوز برگزار نشده مجاز نیست.');
         $q=$pdo->prepare('SELECT id FROM students WHERE class_id=? AND active=1 ORDER BY id FOR UPDATE');
         $q->execute([(int)$assignment['class_id']]);$studentIds=array_map('intval',$q->fetchAll(PDO::FETCH_COLUMN));

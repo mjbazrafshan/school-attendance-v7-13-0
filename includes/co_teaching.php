@@ -39,7 +39,7 @@ function check_co_teacher(PDO $pdo,int $coId,int $primaryId,int $classId,int $as
     if($coId===0)return;
     if($workshop!==1)throw new RuntimeException('فقط درس دارای نشان «کارگاهی» می‌تواند دبیر دوم داشته باشد.');
     if($coId===$primaryId)throw new RuntimeException('دو دبیر باید دو شخص متفاوت باشند.');
-    $q=$pdo->prepare("SELECT u.id FROM users u JOIN personnel_profiles pp ON pp.user_id=u.id JOIN personnel_positions p ON p.id=pp.position_id WHERE u.id=? AND u.role='teacher' AND u.active=1 AND p.title IN ('دبیر','هنرآموز') FOR UPDATE");
+    $q=$pdo->prepare("SELECT u.id FROM users u JOIN personnel_profiles pp ON pp.user_id=u.id JOIN personnel_positions p ON p.id=pp.position_id WHERE u.id=? AND u.role='teacher' AND u.active=1 AND p.title IN ('دبیر','هنرآموز','هنر آموز','هنر‌آموز') FOR UPDATE");
     $q->execute([$coId]);if(!$q->fetchColumn())throw new RuntimeException('دبیر دوم فعال یا مجاز نیست.');
     ensure_teacher_workload_capacity($pdo,$coId,$category,$hours,$assignmentId>0?$assignmentId:null);
     $q=$pdo->prepare('SELECT weekday,shift,period_no,space_id FROM teaching_schedule WHERE assignment_id=? AND active=1');

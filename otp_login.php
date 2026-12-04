@@ -10,6 +10,7 @@
 
 require __DIR__.'/includes/app.php';
 require __DIR__.'/includes/student_login_otp_service.php';
+require_once __DIR__.'/includes/login_history.php';
 if (current_user()) redirect('index.php');
 if (PHP_SAPI!=='cli' && (empty($_SERVER['HTTPS']) || $_SERVER['HTTPS']==='off')) { http_response_code(403);exit('ورود پیامکی فقط از طریق HTTPS امکان‌پذیر است.'); }
 header('Referrer-Policy: no-referrer');
@@ -33,6 +34,7 @@ if ($enabled && is_post()) {
                     $_SESSION['_security_generation']=security_current_generation($pdo);
                 $_SESSION['_student_auth_version']=$result['auth_version'];
                 $_SESSION['_auth_since']=$_SESSION['_last_seen']=time();
+                login_history_record($pdo,(int)$result['user_id'],'student','student_otp');
                 redirect('student/index.php');
             }
             $error='کد معتبر نیست یا اعتبار آن پایان یافته است. در صورت نیاز از ابتدا درخواست بدهید.';

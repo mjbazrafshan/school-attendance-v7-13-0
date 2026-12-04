@@ -32,9 +32,18 @@ $classes = $pdo->query("SELECT c.id,c.name,c.code,c.grade_id,c.major_id,g.name g
     WHERE c.active=1 AND ay.is_current=1 ORDER BY ay.is_current DESC,ay.id DESC,g.sort_order,m.title,c.name")->fetchAll();
 $subjects = $pdo->query("SELECT s.id,s.title,s.code,s.weekly_hours,s.subject_type,s.is_workshop,s.grade_id,s.major_id,COALESCE((SELECT GROUP_CONCAT(CONCAT(ps.grade_id,':',ps.major_id) SEPARATOR ',') FROM program_subjects ps WHERE ps.subject_id=s.id AND ps.active=1),'') program_pairs FROM subjects s WHERE s.active=1 ORDER BY s.title")->fetchAll();
 $spaces = $pdo->query("SELECT sp.id,sp.name,sp.space_type,b.name building_name FROM school_spaces sp JOIN school_buildings b ON b.id=sp.building_id WHERE sp.active=1 AND b.active=1 ORDER BY b.name,sp.name")->fetchAll();
-$assignmentStmt = $pdo->prepare('SELECT ta.*,c.name class_name,c.code class_code,g.name grade_name,m.title major_title,ay.name year_name,s.title subject_title,s.code subject_code,s.weekly_hours
+$eligibleCoTeachers=$pdo->query("SELECT u.id,u.first_name,u.last_name,p.title position_title FROM users u
+    JOIN personnel_profiles pp ON pp.user_id=u.id
+    JOIN personnel_positions p ON p.id=pp.position_id
+    WHERE u.role='teacher' AND u.active=1 AND p.active=1 AND p.title IN ('دبیر','هنرآموز','هنر آموز','هنر‌آموز')
+    ORDER BY u.last_name,u.first_name")->fetchAll();
+$assignmentStmt = $pdo->prepare('SELECT ta.*,c.name class_name,c.code class_code,g.name grade_name,m.title major_title,ay.name year_name,s.title subject_title,s.code subject_code,s.weekly_hours,s.is_workshop,
+    main_teacher.first_name primary_first,main_teacher.last_name primary_last,
+    co_teacher.first_name co_first,co_teacher.last_name co_last
     FROM teaching_assignments ta JOIN school_classes c ON c.id=ta.class_id JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id
     JOIN academic_years ay ON ay.id=c.academic_year_id JOIN subjects s ON s.id=ta.subject_id
+    JOIN users main_teacher ON main_teacher.id=ta.teacher_user_id
+    LEFT JOIN users co_teacher ON co_teacher.id=ta.co_teacher_user_id
     WHERE (ta.teacher_user_id=? OR ta.co_teacher_user_id=?) ORDER BY ta.active DESC,g.sort_order,m.title,c.name,s.title');
 $assignmentStmt->execute([$teacherId,$teacherId]);
 $assignments = $assignmentStmt->fetchAll();
@@ -69,7 +78,10 @@ require __DIR__.'/../includes/header.php';
                 <input type="hidden" name="return_teacher_id" value="<?= (int)$teacherId ?>">
                 <div class="form-grid">
                     <div class="field full"><label>کلاس</label><select name="class_id" required><option value="">انتخاب کلاس</option><?php foreach ($classes as $c): ?><option value="<?= $c['id'] ?>" data-grade="<?= (int)$c['grade_id'] ?>" data-major="<?= (int)$c['major_id'] ?>"><?= e(school_class_label($c)) ?></option><?php endforeach; ?></select></div>
-                    <div class="field full"><label>درس و ساعت هفتگی</label><select name="subject_id" required><option value="">انتخاب درس</option><?php foreach ($subjects as $s): ?><option value="<?= $s['id'] ?>" data-programs="<?= e('|'.str_replace(',', '|', (string)$s['program_pairs']).'|') ?>" data-type="<?= e($s['subject_type'] ?? '') ?>" data-grade="<?= (int)($s['grade_id'] ?? 0) ?>" data-hours="<?= e($s['weekly_hours']) ?>" <?= (float)$s['weekly_hours'] <= 0 ? 'disabled' : '' ?>><?= e($s['title'].' — '.format_weekly_hours($s['weekly_hours']).' ساعت'.($s['subject_type']==='general'?' · عمومی':($s['subject_type']==='specialty'?' · تخصصی':''))) ?><?= (float)$s['weekly_hours'] <= 0 ? ' (ابتدا ساعت را تعریف کنید)' : '' ?></option><?php endforeach; ?></select><small>اگر ساعت درسی ثبت نشده، ابتدا آن را در بخش «درس‌ها» اصلاح کنید.</small></div>
+                    <div class="field full"><label>درس و ساعت هفتگی</label><select name="subject_id" required><option value="">انتخاب درس</option><?php foreach ($subjects as $s): ?><option value="<?= $s['id'] ?>" data-programs="<?= e('|'.str_replace(',', '|', (string)$s['program_pairs']).'|') ?>" data-type="<?= e($s['subject_type'] ?? '') ?>" data-grade="<?= (int)($s['grade_id'] ?? 0) ?>" data-hours="<?= e($s['weekly_hours']) ?>" data-workshop="<?= (int)$s['is_workshop'] ?>" <?= (float)$s['weekly_hours'] <= 0 ? 'disabled' : '' ?>><?= e($s['title'].' — '.format_weekly_hours($s['weekly_hours']).' ساعت'.($s['subject_type']==='general'?' · عمومی':($s['subject_type']==='specialty'?' · تخصصی':''))) ?><?= (float)$s['weekly_hours'] <= 0 ? ' (ابتدا ساعت را تعریف کنید)' : '' ?></option><?php endforeach; ?></select><small>اگر ساعت درسی ثبت نشده، ابتدا آن را در بخش «درس‌ها» اصلاح کنید.</small></div>
+                    <div class="field full" id="co-teacher-field" hidden><label>هنرآموز / دبیر دوم (اختیاری)</label>
+                      <select name="co_teacher_user_id" id="profile-co-teacher"><option value="0">بدون دبیر دوم</option><?php foreach($eligibleCoTeachers as $colleague):if((int)$colleague['id']===$teacherId)continue;?><option value="<?=(int)$colleague['id']?>"><?=e(full_name($colleague).' — '.$colleague['position_title'])?></option><?php endforeach;?></select>
+                      <small>فقط درس‌هایی که در «مدیریت درس‌ها» به‌عنوان کارگاهی ثبت شده‌اند می‌توانند دو هنرآموز داشته باشند. هر دو در یک تخصیص مشترک ثبت می‌شوند.</small></div>
                     <div class="field full"><label>نوع ساعت</label><select name="workload_type" required><option value="employed">موظف</option><option value="non_employed">غیرموظف</option></select></div>
                     <div class="field full"><label>ساختمان / کلاس یا کارگاه</label><select name="space_id" required><option value="">انتخاب مکان الزامی است</option><?php foreach ($spaces as $sp): ?><option value="<?= (int)$sp['id'] ?>"><?= e($sp['building_name'].' / '.$sp['name'].' ('.($sp['space_type']==='workshop'?'کارگاه':'کلاس').')') ?></option><?php endforeach; ?></select><small>هر زنگ باید یک مکان فعال داشته باشد؛ رزرو هم‌زمان یک مکان برای دو کلاس مجاز نیست.</small></div>
                     <div class="field full"><label>روز هفته</label><select name="weekday" required><option value="">انتخاب روز</option><?php foreach ($days as $dayNo => $dayName): ?><option value="<?= $dayNo ?>"><?= e($dayName) ?></option><?php endforeach; ?></select></div>
@@ -88,12 +100,24 @@ require __DIR__.'/../includes/header.php';
             <?php foreach ($assignments as $a): ?>
                 <tr>
                     <td><?= e(school_class_label($a)) ?><small class="table-subtext"><?= e($a['year_name'].' · '.$a['class_code']) ?></small></td>
-                    <td><?= e($a['subject_title']) ?></td>
+                    <td><?= e($a['subject_title']) ?><?php if((int)$a['is_workshop']===1):?><small class="table-subtext">کارگاهی · <?=e(trim($a['primary_first'].' '.$a['primary_last']))?><?=!empty($a['co_teacher_user_id'])?' + '.e(trim($a['co_first'].' '.$a['co_last'])):''?></small><?php endif;?></td>
                     <td><strong><?= format_weekly_hours($a['weekly_hours']) ?></strong> ساعت</td>
                     <td><div class="schedule-chip-list"><?php foreach (($scheduleMap[(int)$a['id']] ?? []) as $slot): ?><span class="schedule-chip"><?= e(school_slot_label((int)$slot['weekday'],(string)$slot['shift'],(int)$slot['period_no'])) ?><?= !empty($slot['space_name']) ? ' · '.e(($slot['building_name'] ? $slot['building_name'].' / ' : '').$slot['space_name']) : '' ?></span><?php endforeach; ?><?php if (empty($scheduleMap[(int)$a['id']])): ?><span class="muted">زمان‌بندی نشده</span><?php endif; ?></div></td>
                     <td><form method="post" action="<?=e(url('admin/assignments.php'))?>" class="workload-type-form"><?= csrf_field() ?><input type="hidden" name="action" value="change_category"><input type="hidden" name="id" value="<?= (int)$a['id'] ?>"><input type="hidden" name="return_teacher_id" value="<?= (int)$teacherId ?>"><select name="workload_type" aria-label="نوع ساعت"><option value="employed" <?= $a['workload_type']==='employed'?'selected':'' ?>>موظف</option><option value="non_employed" <?= $a['workload_type']==='non_employed'?'selected':'' ?>>غیرموظف</option></select><button class="btn secondary small" type="submit">تغییر</button></form></td>
                     <td><?= $a['active'] ? '<span class="badge success">فعال</span>' : '<span class="badge">غیرفعال</span>' ?></td>
-                    <td><form class="inline-form" method="post" action="<?=e(url('admin/assignments.php'))?>"><?= csrf_field() ?><input type="hidden" name="action" value="toggle"><input type="hidden" name="id" value="<?= (int)$a['id'] ?>"><input type="hidden" name="return_teacher_id" value="<?= (int)$teacherId ?>"><button class="btn secondary small" type="submit"><?= $a['active'] ? 'غیرفعال‌سازی' : 'فعال‌سازی' ?></button></form></td>
+                    <td>
+                      <?php if((int)$a['is_workshop']===1):?>
+                      <form method="post" action="<?=e(url('admin/assignments.php'))?>" class="inline-form" style="margin-bottom:6px">
+                       <?=csrf_field()?><input type="hidden" name="action" value="set_co_teacher"><input type="hidden" name="id" value="<?=(int)$a['id']?>"><input type="hidden" name="return_teacher_id" value="<?=(int)$teacherId?>">
+                       <select name="co_teacher_user_id" aria-label="هنرآموز دوم" style="max-width:180px">
+                         <option value="0">بدون دبیر دوم</option>
+                         <?php foreach($eligibleCoTeachers as $colleague):if((int)$colleague['id']===(int)$a['teacher_user_id'])continue;?><option value="<?=(int)$colleague['id']?>" <?=(int)($a['co_teacher_user_id']??0)===(int)$colleague['id']?'selected':''?>><?=e(full_name($colleague))?></option><?php endforeach;?>
+                       </select><button class="btn secondary small" type="submit">ثبت هنرآموز دوم</button>
+                      </form>
+                      <?php endif;?>
+                      <form class="inline-form" method="post" action="<?=e(url('admin/assignments.php'))?>"><?= csrf_field() ?><input type="hidden" name="action" value="toggle"><input type="hidden" name="id" value="<?= (int)$a['id'] ?>"><input type="hidden" name="return_teacher_id" value="<?= (int)$teacherId ?>"><button class="btn secondary small" type="submit"><?= $a['active'] ? 'غیرفعال‌سازی' : 'فعال‌سازی' ?></button></form>
+                      <?php if((current_user()['role']??'')==='admin'):?><a class="btn secondary small" href="<?=e(url('admin/data_cleanup.php?type=assignment&id='.(int)$a['id']))?>">حذف</a><?php endif;?>
+                    </td>
                 </tr>
             <?php endforeach; ?>
             <?php if (!$assignments): ?><tr><td colspan="7" class="empty">هنوز درسی به این دبیر اختصاص داده نشده است.</td></tr><?php endif; ?>
@@ -109,6 +133,8 @@ require __DIR__.'/../includes/header.php';
  const shiftSelect=document.querySelector('select[name="shift"]');
  const periodSelect=document.querySelector('select[name="period_no"]');
  const hint=document.getElementById('period-time-hint');
+ const coTeacherSelect=document.getElementById('profile-co-teacher');
+ const coTeacherField=document.getElementById('co-teacher-field');
  if(classSelect&&subjectSelect){
   const options=Array.from(subjectSelect.options).filter(o=>o.value!=='');
   /**
@@ -150,6 +176,10 @@ require __DIR__.'/../includes/header.php';
   * فایل و ارتباطات: admin/teacher_profile.php؛ مصرف‌کنندگان را در docs/FUNCTION_REFERENCE_FA.md بیابید.
   */
  function updatePeriodRule(){
+  const chosen=subjectSelect?.options[subjectSelect.selectedIndex];
+  const isWorkshop=chosen?.dataset.workshop==='1';
+  if(coTeacherField)coTeacherField.hidden=!isWorkshop;
+  if(coTeacherSelect){coTeacherSelect.disabled=!isWorkshop;if(!isWorkshop)coTeacherSelect.value='0';}
   if(!periodSelect)return;
   const hours=selectedHours(),isFull=Math.abs(hours-8)<0.001,isDouble=Math.abs(hours-4)<0.001;
   Array.from(periodSelect.options).forEach(o=>{const p=Number(o.value);o.disabled=(isDouble&&p===3)||(isFull&&p!==1);o.hidden=o.disabled;o.textContent=(isFull&&p===1)?'کل شیفت (سه زنگ)':['زنگ اول','زنگ دوم','زنگ سوم'][p-1];});

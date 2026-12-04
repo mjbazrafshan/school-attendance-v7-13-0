@@ -30,8 +30,64 @@ function cleanup_entities(): array
   'building'=>['table'=>'school_buildings','title'=>'ساختمان','label'=>'name','where'=>'1=1'],
   'space'=>['table'=>'school_spaces','title'=>'کلاس/کارگاه فیزیکی','label'=>'name','where'=>'1=1'],
   'discipline_category'=>['table'=>'discipline_categories','title'=>'نوع مورد انضباطی','label'=>'title','where'=>'1=1'],
+  'assessment'=>['table'=>'course_assessments','title'=>'آزمون و ارزشیابی','label'=>'title','where'=>'1=1'],
   'attendance_session'=>['table'=>'attendance_sessions','title'=>'جلسه حضور و غیاب خالی','label'=>"CONCAT('جلسه #',id,' | ',session_date)",'where'=>'1=1'],
  ];
+}
+
+/**
+ * Pure catalog relationships which can be removed with an UNUSED parent record.
+ * These are never attendance, grades, student or financial records.
+ */
+function cleanup_generated_children(string $type): array
+{
+    return match ($type) {
+        'subject' => [['program_subjects','subject_id']],
+        'major' => [['program_subjects','major_id']],
+        'assessment' => [['course_assessment_plans','assessment_id']],
+        'assignment' => [['teaching_schedule','assignment_id']],
+        default => [],
+    };
+}
+
+/**
+ * Inspect the ACTUAL database FK graph, including financial/newer module references.
+ * Do not assume the static dependency list exhaustively covers future schema changes.
+ * If the metadata cannot be read, abort instead of allowing an unsafe delete.
+ */
+function cleanup_fk_blockers(PDO $pdo,string $type,int $id): array
+{
+    if (!isset(cleanup_entities()[$type])) throw new InvalidArgumentException('نوع اطلاعات نامعتبر است.');
+    $parent=cleanup_entities()[$type]['table'];
+    $allowed=[];
+    foreach(cleanup_generated_children($type) as [$table,$column]) $allowed[$table.'.'.$column]=true;
+    $q=$pdo->prepare("SELECT TABLE_NAME,COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+        WHERE REFERENCED_TABLE_SCHEMA=DATABASE() AND REFERENCED_TABLE_NAME=?
+          AND REFERENCED_COLUMN_NAME='id' ORDER BY TABLE_NAME,COLUMN_NAME");
+    $q->execute([$parent]);
+    $result=[];
+    foreach($q->fetchAll(PDO::FETCH_ASSOC) as $fk){
+        $table=(string)$fk['TABLE_NAME']; $column=(string)$fk['COLUMN_NAME'];
+        if(!preg_match('/^[a-zA-Z0-9_]+$/D',$table) || !preg_match('/^[a-zA-Z0-9_]+$/D',$column)){
+            throw new RuntimeException('مشخصات وابستگی دیتابیس غیرمنتظره است؛ حذف متوقف شد.');
+        }
+        if(isset($allowed[$table.'.'.$column]))continue;
+        $count=cleanup_count($pdo,$table,$column,$id);
+        if($count>0)$result[$table.'.'.$column]=$count;
+    }
+    return $result;
+}
+
+/** Children removed inside the same transaction, AFTER all blockers are rechecked. */
+function cleanup_delete_generated_children(PDO $pdo,string $type,int $id): array
+{
+    $removed=[];
+    foreach(cleanup_generated_children($type) as [$table,$column]) {
+        $stmt=$pdo->prepare("DELETE FROM `$table` WHERE `$column`=?");
+        $stmt->execute([$id]);
+        $removed[$table]=(int)$stmt->rowCount();
+    }
+    return $removed;
 }
 
 /**
@@ -85,13 +141,14 @@ function cleanup_blockers(PDO $pdo,string $type,int $id): array
   'assignment'=>[['attendance_sessions','assignment_id'],['course_assessments','assignment_id'],['course_grade_adjustments','assignment_id'],['course_grade_audit','assignment_id']],
   'schedule'=>[['attendance_sessions','schedule_id'],['legacy_session_link_log','new_schedule_id']],
   'class'=>[['students','class_id'],['teaching_assignments','class_id'],['student_class_history','class_id'],['student_class_change_log','old_class_id'],['student_class_change_log','new_class_id'],['discipline_incidents','class_id'],['discipline_staff_classes','class_id']],
-  'subject'=>[['teaching_assignments','subject_id'],['program_subjects','subject_id']],
-  'major'=>[['school_classes','major_id'],['subjects','major_id'],['program_subjects','major_id']],
+  'subject'=>[['teaching_assignments','subject_id']],
+  'major'=>[['school_classes','major_id'],['subjects','major_id']],
   'year'=>[['school_classes','academic_year_id'],['discipline_incidents','academic_year_id']],
   'building'=>[['school_spaces','building_id']],
   'space'=>[['teaching_schedule','space_id']],
   'discipline_category'=>[['discipline_incidents','category_id']],
   'attendance_session'=>[['attendance_records','session_id'],['attendance_change_log','session_id'],['attendance_session_revisions','session_id'],['legacy_session_link_log','session_id']],
+  'assessment'=>[['course_marks','assessment_id'],['course_grade_audit','assessment_id']],
   default=>[]
  };
  $result=[];
@@ -104,6 +161,9 @@ function cleanup_blockers(PDO $pdo,string $type,int $id): array
   $n=cleanup_count($pdo,$table,$column,$id);
   if($n>0)$result[$table.'.'.$column]=$n;
  }
+ // FK inspection protects future tables (including finance), even with CASCADE/SET NULL.
+ // Student-purge remains governed by its separate explicit workflow.
+ if($type!=='student')$result=array_merge($result,cleanup_fk_blockers($pdo,$type,$id));
  return $result;
 }
 
@@ -163,7 +223,8 @@ function cleanup_execute(PDO $pdo,int $adminId,string $type,int $id,bool $purgeH
     }
     $blocked=cleanup_blockers($pdo,$type,$id);
     if($blocked)throw new RuntimeException('این مورد به اطلاعات دیگری وابسته است و حذف امن ندارد: '.implode('، ',array_keys($blocked)).'. ابتدا وابستگی‌ها را از بخش مربوط اصلاح کنید.');
-    if($type==='assignment')$pdo->prepare('DELETE FROM teaching_schedule WHERE assignment_id=?')->execute([$id]);
+    $generated=cleanup_delete_generated_children($pdo,$type,$id);
+    if($generated)$summary['deleted_generated_links']=$generated;
     $st=$pdo->prepare("DELETE FROM `{$def['table']}` WHERE id=? AND {$def['where']}");$st->execute([$id]);
     if($st->rowCount()!==1)throw new RuntimeException('حذف انجام نشد.');
   }
