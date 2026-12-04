@@ -8,7 +8,7 @@ $sql=file_get_contents($root.'/database/upgrade_student_registration_v7_2.sql');
 $fresh=file_get_contents($root.'/database/schema.sql');
 $service=file_get_contents($root.'/includes/student_registration_service.php');
 $register=file_get_contents($root.'/register.php');
-$config=file_get_contents($root.'/config/config.php');
+$config=file_get_contents($root.'/config/config.example.php');
 $provider=file_get_contents($root.'/includes/sms_limosms.php');
 $admin=file_get_contents($root.'/admin/student_registrations.php');
 foreach(['student_registration_requests','student_contact_profiles','student_registration_events','student_registration_rate_limits'] as $table){

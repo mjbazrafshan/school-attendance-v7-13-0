@@ -1,12 +1,12 @@
 # AGENTS.md — School Attendance / سامانه هنرستان فرصت شیرازی
 
 ## Mission and source of truth
-Maintain and incrementally extend the existing Persian RTL school management system. Do not start a new application or switch frameworks. The owner is the product decision maker; explain material trade-offs in Persian. Repository: `mjbazrafshan/school-attendance` (private), default branch `main`.
+Maintain and incrementally extend the existing Persian RTL school management system. Do not start a new application or switch frameworks. The owner is the product decision maker; explain material trade-offs in Persian. Active repository: `mjbazrafshan/school-attendance-v7-10-1` (private), default branch `main`. Approved application baseline: `7.11.4.4`, audited commit `524a0140025bd92a76c64ba34651e46f20bbbdb0`.
 
 Read `docs/codex/README.md`, `ARCHITECTURE.md`, `DATABASE.md`, `FEATURES.md`, `ROADMAP.md`, `SECURITY.md`, `CHANGELOG.md`, `TODO.md` (all under `docs/codex/`) before changing affected modules. Also read the repository's existing README, migration/deployment documents and tests. The handoff describes a historical snapshot; actual code and verified owner-provided release artifacts take precedence over assumptions. Do not treat requirements as implemented features.
 
-## First task: reconcile versions (mandatory)
-At handoff (2026-12-03), GitHub main commit `8cc4f239cab3f77b0ee524c2fcd70057e7a331d2` reports APP_VERSION 7.6.1. Previous work reports 7.10.1 and separate finance work for 7.11.0/7.11.1; the complete 7.11.4 code is not verified. Do NOT implement finance directly atop 7.6.1, reset main, invent missing artifacts, or change the version number as a substitute for integration. First produce a read-only inventory and ask the owner for the exact latest full archive, incremental packages and relevant release docs when unavailable. Compare complete file trees and migrations in a separate branch. Preserve newer verified work. Never use a production DB to investigate.
+## Baseline and installation
+The historical handoff described `mjbazrafshan/school-attendance` at `8cc4f239cab3f77b0ee524c2fcd70057e7a331d2` / 7.6.1. The owner has accepted 7.11.4.4 in the active repository after version reconciliation. Verify current HEAD, working tree and relevant changes before each task. Preserve newer verified work and never use a production DB to investigate. Fresh installation and first-admin setup are documented in `docs/INSTALL_FA.md`; schema reconciliation and validation are recorded in `docs/codex/STAB-001.md`. Existing installations follow their applicable historical upgrades, with a verified backup and staging checks.
 
 ## Implementation rules
 - PHP 8.1+ as documented in baseline; raw PHP/PDO, MySQL/MariaDB, HTML/CSS/vanilla JS. Follow existing patterns and minimum supported versions; no Laravel/Composer/dependency additions or large rewrites without owner approval.
