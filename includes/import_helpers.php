@@ -115,6 +115,14 @@ function read_xlsx_rows(string $path): array
                 if (count($rows)===0 || array_filter($filled,static fn($v)=>trim((string)$v)!=='')) $rows[] = $filled;
             } else if (count($rows)===0) $rows[] = [];
         }
+        // OOXML can represent a forbidden NUL as _x0000_. Decode only the password
+        // escape needed for validation and its escaped-underscore literal, once.
+        // Other fields retain their existing reader/normalization behavior.
+        $passwordIndex=isset($rows[0])?(import_column_map($rows[0])['password']??null):null;
+        if($passwordIndex!==null)foreach($rows as $i=>$row)if($i>0 && isset($row[$passwordIndex])) {
+            $rows[$i][$passwordIndex]=preg_replace_callback('/_x(0000|005f)_/i',
+                static fn(array $match):string=>strtolower($match[1])==='0000'?"\0":'_', $row[$passwordIndex]);
+        }
         return $rows;
     } finally { $zip->close(); }
 }
@@ -145,7 +153,9 @@ function read_spreadsheet_rows(array $file): array
     while (($row = fgetcsv($handle, 0, $delimiter, '"', '\\')) !== false) {
         if (isset($row[0])) $row[0] = preg_replace('/^\xEF\xBB\xBF/', '', (string)$row[0]);
         if(count($row)>80 || count($rows)>=10001) { fclose($handle); throw new RuntimeException('فایل نباید بیش از ۱۰ هزار ردیف داده یا ۸۰ ستون داشته باشد.'); }
-        $rows[] = array_map(static fn($v) => trim((string)$v), $row);
+        // Keep password bytes until field-specific validation. import_cell still
+        // applies the established trim to every non-password field.
+        $rows[] = array_map(static fn($v) => (string)$v, $row);
     }
     fclose($handle);
     return $rows;
@@ -208,4 +218,14 @@ function import_cell(array $row, array $map, string $key): string
 {
     if (!isset($map[$key])) return '';
     return trim((string)($row[$map[$key]] ?? ''));
+}
+
+/** Reject forbidden raw bytes before preserving the legacy ASCII-whitespace trim.
+ * Blank/whitespace-only passwords remain blank; internal spaces are unchanged.
+ */
+function import_password_cell(array $row, array $map): string
+{
+    $raw=isset($map['password'])?(string)($row[$map['password']]??''):'';
+    if(str_contains($raw,"\0")) throw new RuntimeException('رمز عبور شامل نویسه نامعتبر است.');
+    return trim($raw," \t\n\r\x0B");
 }

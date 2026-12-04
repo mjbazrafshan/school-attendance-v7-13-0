@@ -9,6 +9,7 @@
  */
 
 declare(strict_types=1);
+require_once __DIR__.'/personnel_password_service.php';
 /** All personnel fields are mapped to existing users, profiles, positions, and workdays. */
 /**
  * تابع import_personnel_shift: انجام وظیفهٔ تعیین‌شده با نام تابع؛ جزئیات شرایط در دستورات تابع قرار دارد.
@@ -55,9 +56,10 @@ function import_personnel_active(string $raw): int {
  * خروجی/قرارداد: bool؛ برای خطاهای دامنه ممکن است RuntimeException صادر شود.
  * فایل و ارتباطات: includes/personnel_import.php؛ مصرف‌کنندگان را در docs/FUNCTION_REFERENCE_FA.md بیابید.
  */
-function import_personnel_row(PDO $pdo,array $row,array $map): bool {
+function import_personnel_row(PDO $pdo,array $row,array $map,int $actorId): bool {
+    personnel_password_require_admin($pdo,$actorId);
     $cell=static fn(string $field):string=>import_cell($row,$map,$field);
-    $username=$cell('username');$first=$cell('first_name');$last=$cell('last_name');$password=$cell('password');
+    $username=$cell('username');$first=$cell('first_name');$last=$cell('last_name');$password=import_password_cell($row,$map);
     $phone=$cell('phone');$position=$cell('position_title');$manager=$cell('manager_username');
     $code=$cell('personnel_code');$notes=$cell('notes');$shift=import_personnel_shift($cell('attendance_shift'));
     $days=import_personnel_workdays($cell('workdays'));$active=import_personnel_active($cell('active'));
@@ -70,8 +72,7 @@ function import_personnel_row(PDO $pdo,array $row,array $map): bool {
     $q=$pdo->prepare('SELECT id,role FROM users WHERE username=? FOR UPDATE');$q->execute([$username]);$existing=$q->fetch();
     if($existing && $existing['role']!=='teacher')throw new RuntimeException('نام کاربری متعلق به نقش دیگری است.');
     $id=$existing?(int)$existing['id']:0;
-    if($id===0 && strlen($password)<10)throw new RuntimeException('برای پرسنل جدید رمز حداقل ۱۰ نویسه لازم است.');
-    if($password!=='' && strlen($password)<10)throw new RuntimeException('رمز عبور حداقل ۱۰ نویسه است.');
+    if($id===0)personnel_password_validate($password,false);
     $managerId=null;
     if($manager!==''){
       $q=$pdo->prepare("SELECT id FROM users WHERE username=? AND role='teacher' AND active=1");$q->execute([$manager]);$managerId=(int)$q->fetchColumn();
@@ -87,9 +88,11 @@ function import_personnel_row(PDO $pdo,array $row,array $map): bool {
     else{$q=$pdo->prepare('INSERT INTO personnel_positions(title,is_system,active) VALUES(?,0,1)');$q->execute([$position]);$positionId=(int)$pdo->lastInsertId();}
     if(!in_array($position,['دبیر','هنرآموز'],true) && !$days)throw new RuntimeException('روزهای کاری پرسنل غیرتدریسی را وارد کنید.');
     if($code!==''){$q=$pdo->prepare('SELECT user_id FROM personnel_profiles WHERE personnel_code=? AND user_id<>?');$q->execute([$code,$id]);if($q->fetchColumn())throw new RuntimeException('کد پرسنلی قبلاً استفاده شده است.');}
-    if($id){$sql='UPDATE users SET first_name=?,last_name=?,phone=?,active=?'.($password!==''?',password_hash=?':'')." WHERE id=? AND role='teacher'";
-        $args=[$first,$last,$phone!==''?$phone:null,$active];if($password!=='')$args[]=password_hash($password,PASSWORD_DEFAULT);$args[]=$id;
-        $pdo->prepare($sql)->execute($args);
+    if($id){
+        if($password!=='')personnel_password_admin_reset($pdo,$actorId,$id,$password);
+        personnel_password_set_active($pdo,$id,$active);
+        $pdo->prepare("UPDATE users SET first_name=?,last_name=?,phone=? WHERE id=? AND role='teacher'")
+            ->execute([$first,$last,$phone!==''?$phone:null,$id]);
     } else {
         $pdo->prepare("INSERT INTO users(username,password_hash,role,first_name,last_name,phone,active) VALUES(?,?,'teacher',?,?,?,?)")
             ->execute([$username,password_hash($password,PASSWORD_DEFAULT),$first,$last,$phone!==''?$phone:null,$active]);

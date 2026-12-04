@@ -4,6 +4,7 @@ declare(strict_types=1);
 require __DIR__ . '/../includes/initial_admin.php';
 
 if (PHP_SAPI !== 'cli') { http_response_code(403); exit('CLI only'); }
+if (defined('STAB001_HELPERS_ONLY') && STAB001_HELPERS_ONLY === true) return;
 if (($argv[1] ?? '') === '--isolation-only') {
     stab_isolation_tests();
     exit;
@@ -85,6 +86,7 @@ function stab_webroot_files(): array
     return [
         'create_admin.php', 'login.php', 'index.php', 'teacher/password.php',
         'includes/app.php', 'includes/initial_admin.php', 'includes/version.php',
+        'includes/personnel_password_service.php',
         'includes/class_labels.php', 'includes/school_profile.php', 'includes/admin_permissions.php',
         'includes/auth_security.php', 'includes/login_captcha.php', 'includes/panel_activation.php',
         'includes/login_history.php', 'includes/header.php', 'includes/footer.php',

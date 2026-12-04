@@ -35,7 +35,7 @@ if ($ready && is_post()) {
             $pw=is_string($_POST['password']??null)?$_POST['password']:'';
             $confirm=is_string($_POST['confirm_password']??null)?$_POST['confirm_password']:'';
             if(staff_registration_submit($pdo,$pw,$confirm)) redirect('staff_register.php');
-            $error='رمز باید حداقل ۱۰ نویسه باشد و با تکرار آن یکسان باشد. لطفاً دوباره وارد کنید.';
+            $error='رمز باید ۱۰ تا ۷۲ بایت باشد و با تکرار آن یکسان باشد. لطفاً دوباره وارد کنید.';
         } elseif($action==='restart') {
             if(staff_registration_cancel_current($pdo)) {
                 set_flash('success','درخواست ناتمام قبلی لغو شد. اکنون می‌توانید دوباره ثبت‌نام کنید.');
@@ -88,8 +88,8 @@ $retry=($state && $state['otp_sent_at'])?max(0,90-(time()-strtotime((string)$sta
 <?php elseif($step===3): ?>
 <h2>انتخاب رمز ورود</h2><p class="help-text">شماره موبایل با موفقیت تأیید شد. پس از ثبت رمز، درخواست برای بررسی مدیر ارسال می‌شود.</p>
 <form method="post" autocomplete="off"><?=csrf_field()?><input type="hidden" name="action" value="finish">
-<div class="field"><label for="staff_password">رمز عبور (حداقل ۱۰ نویسه)</label><input id="staff_password" name="password" type="password" minlength="10" maxlength="256" autocomplete="new-password" required></div>
-<div class="field"><label for="staff_password_again">تکرار رمز عبور</label><input id="staff_password_again" name="confirm_password" type="password" minlength="10" maxlength="256" autocomplete="new-password" required></div>
+<div class="field"><label for="staff_password">رمز عبور (۱۰ تا ۷۲ بایت)</label><input id="staff_password" name="password" type="password" maxlength="72" autocomplete="new-password" required></div>
+<div class="field"><label for="staff_password_again">تکرار رمز عبور</label><input id="staff_password_again" name="confirm_password" type="password" maxlength="72" autocomplete="new-password" required></div>
 <button type="submit" class="btn staff-primary-action">ثبت درخواست فعال‌سازی</button></form>
 <?php else: ?>
 <h2><?= $state['status']==='approved'?'حساب همکار فعال شد':($state['status']==='rejected'?'درخواست نیازمند پیگیری است':'در انتظار تأیید مدرسه')?></h2>

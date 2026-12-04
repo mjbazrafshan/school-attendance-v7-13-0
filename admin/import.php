@@ -23,12 +23,13 @@ if(is_post()){
         $created=0;$updated=0;$skipped=0;
         foreach(array_slice($rows,1) as $offset=>$row){
             $lineNo=$offset+2;
-            if(!array_filter($row,static fn($v)=>trim((string)$v)!=='')){ $skipped++; continue; }
+            if(!array_filter($row,static fn($v)=>trim((string)$v)!=='')
+                && !(isset($map['password']) && str_contains((string)($row[$map['password']]??''),"\0"))){ $skipped++; continue; }
             try{
                 $pdo->beginTransaction();
                 $rowCreated=false;
                 if($kind==='personnel'){
-                    $rowCreated=import_personnel_row($pdo,$row,$map);
+                    $rowCreated=import_personnel_row($pdo,$row,$map,(int)$importActor['id']);
                 } elseif($kind==='students'){
                     $code=import_cell($row,$map,'student_code');$first=import_cell($row,$map,'first_name');$last=import_cell($row,$map,'last_name');$national=normalize_digits(import_cell($row,$map,'national_code'));
                     if ($national!=='' && registration_national_code($national)===null) throw new RuntimeException('کد ملی نامعتبر است.');$classCode=import_cell($row,$map,'class_code');
@@ -56,12 +57,21 @@ if(is_post()){
                         $rowCreated=true;
                     }
                 }else{
-                    $username=import_cell($row,$map,'username');$password=import_cell($row,$map,'password');$first=import_cell($row,$map,'first_name');$last=import_cell($row,$map,'last_name');$phone=import_cell($row,$map,'phone');
+                    $username=import_cell($row,$map,'username');$password=import_password_cell($row,$map);$first=import_cell($row,$map,'first_name');$last=import_cell($row,$map,'last_name');$phone=import_cell($row,$map,'phone');
                     if($username===''||$first===''||$last==='') throw new RuntimeException('نام کاربری، نام و نام خانوادگی اجباری است.');
-                    $q=$pdo->prepare('SELECT id,role FROM users WHERE username=?');$q->execute([$username]);$existing=$q->fetch();
+                    personnel_password_require_admin($pdo,(int)$importActor['id']);
+                    $q=$pdo->prepare('SELECT id,role FROM users WHERE username=? FOR UPDATE');$q->execute([$username]);$existing=$q->fetch();
                     if($existing && $existing['role']!=='teacher') throw new RuntimeException('این نام کاربری به نقش دیگری تعلق دارد و قابل استفاده برای دبیر نیست.');
-                    if($existing){if($password!==''&&strlen($password)<10)throw new RuntimeException('رمز عبور جدید باید حداقل ۱۰ نویسه باشد.');if($password!==''){$s=$pdo->prepare("UPDATE users SET first_name=?,last_name=?,phone=?,password_hash=?,active=1 WHERE id=? AND role='teacher'");$s->execute([$first,$last,$phone?:null,password_hash($password,PASSWORD_DEFAULT),$existing['id']]);}else{$s=$pdo->prepare("UPDATE users SET first_name=?,last_name=?,phone=?,active=1 WHERE id=? AND role='teacher'");$s->execute([$first,$last,$phone?:null,$existing['id']]);}$rowCreated=false;}
-                    else{if(strlen($password)<10)throw new RuntimeException('برای دبیر جدید، رمز عبور حداقل ۱۰ نویسه لازم است.');$s=$pdo->prepare("INSERT INTO users(username,password_hash,role,first_name,last_name,phone,active) VALUES(?,?,'teacher',?,?,?,1)");$s->execute([$username,password_hash($password,PASSWORD_DEFAULT),$first,$last,$phone?:null]);$rowCreated=true;}
+                    if($existing){
+                        if($password!=='')personnel_password_admin_reset($pdo,(int)$importActor['id'],(int)$existing['id'],$password);
+                        personnel_password_set_active($pdo,(int)$existing['id'],1);
+                        $pdo->prepare("UPDATE users SET first_name=?,last_name=?,phone=? WHERE id=? AND role='teacher'")
+                            ->execute([$first,$last,$phone?:null,$existing['id']]);
+                        $rowCreated=false;
+                    } else {
+                        personnel_password_validate($password,false);
+                        $s=$pdo->prepare("INSERT INTO users(username,password_hash,role,first_name,last_name,phone,active) VALUES(?,?,'teacher',?,?,?,1)");$s->execute([$username,password_hash($password,PASSWORD_DEFAULT),$first,$last,$phone?:null]);$rowCreated=true;
+                    }
                     // Imported teaching users also need a personnel profile to appear in assignment forms.
                     $q=$pdo->prepare("SELECT id FROM users WHERE username=? AND role='teacher'");
                     $q->execute([$username]);$importedUserId=(int)$q->fetchColumn();
@@ -74,13 +84,13 @@ if(is_post()){
                 }
                 $pdo->commit();
                 if($rowCreated)$created++;else $updated++;
-            }catch(Throwable $rowError){if($pdo->inTransaction())$pdo->rollBack();$errors[]='ردیف '.$lineNo.': '.($rowError instanceof RuntimeException?$rowError->getMessage():db_error_message($rowError));}
+            }catch(Throwable $rowError){if($pdo->inTransaction())$pdo->rollBack();$errors[]='ردیف '.$lineNo.': '.personnel_password_error_message($rowError);}
         }
         $result=['created'=>$created,'updated'=>$updated,'skipped'=>$skipped,'kind'=>$kind,'rows'=>count($rows)-1];
-    }catch(Throwable $e){$errors[]=$e instanceof RuntimeException?$e->getMessage():db_error_message($e);}
+    }catch(Throwable $e){$errors[]=personnel_password_error_message($e);}
 }
 require __DIR__.'/../includes/header.php';?>
-<div class="grid"><div class="col-6"><section class="card"><h2>ورود دانش‌آموزان</h2><p>فایل CSV یا XLSX را با ستون‌های زیر آماده کنید: <code>student_code</code>، <code>first_name</code>، <code>last_name</code>، <code>national_code</code> و <code>class_code</code>. سه ستون اول الزامی‌اند.</p><div class="actions"><a class="btn secondary" href="<?=e(url('templates/students.csv'))?>">دانلود قالب دانش‌آموزان</a></div></section></div><div class="col-6"><section class="card"><h2>ورود دبیران</h2><p>ستون‌ها: <code>username</code>، <code>password</code>، <code>first_name</code>، <code>last_name</code> و <code>phone</code>. برای حساب جدید، رمز عبور حداقل ۱۰ نویسه لازم است.</p><div class="actions"><a class="btn secondary" href="<?=e(url('templates/teachers.csv'))?>">دانلود قالب دبیران</a></div></section></div></div>
+<div class="grid"><div class="col-6"><section class="card"><h2>ورود دانش‌آموزان</h2><p>فایل CSV یا XLSX را با ستون‌های زیر آماده کنید: <code>student_code</code>، <code>first_name</code>، <code>last_name</code>، <code>national_code</code> و <code>class_code</code>. سه ستون اول الزامی‌اند.</p><div class="actions"><a class="btn secondary" href="<?=e(url('templates/students.csv'))?>">دانلود قالب دانش‌آموزان</a></div></section></div><div class="col-6"><section class="card"><h2>ورود دبیران</h2><p>ستون‌ها: <code>username</code>، <code>password</code>، <code>first_name</code>، <code>last_name</code> و <code>phone</code>. برای حساب جدید رمز ۱۰ تا ۷۲ بایت لازم است. رمز حساب موجود باید ۱۲ تا ۷۲ بایت، شامل حرف انگلیسی و عدد باشد؛ ورود با آن مستلزم تغییر رمز است.</p><div class="actions"><a class="btn secondary" href="<?=e(url('templates/teachers.csv'))?>">دانلود قالب دبیران</a></div></section></div></div>
 <section class="card"><h2>قالب جامع پرسنل</h2><p>تمام فیلدهای صفحه مدیریت پرسنل شامل نام کاربری، سمت، مسئول مستقیم، کد پرسنلی، شیفت، روزهای کاری، تلفن، توضیحات و وضعیت فعال در این قالب پشتیبانی می‌شوند. ابتدا ردیف مسئولان و سپس زیرمجموعه‌ها را وارد کنید.</p><div class="actions"><a class="btn secondary" href="<?=e(url('templates/personnel_comprehensive_v7_6.xlsx'))?>">دانلود اکسل جامع پرسنل</a></div></section>
 <section class="card"><h2>انتخاب فایل برای ورود</h2><div class="note">قبل از ورود گروهی، کد کلاس‌ها را در بخش «کلاس‌ها» تعریف کنید. در ورود دانش‌آموزان، اگر کد کلاس وارد شده باشد باید دقیقاً با کد یک کلاس فعال مطابقت داشته باشد. ردیف‌هایی که مشکل دارند رد می‌شوند و توضیح خطا نمایش داده می‌شود. حداکثر حجم فایل ۱۰ مگابایت است.</div><form method="post" enctype="multipart/form-data" style="margin-top:16px"><?=csrf_field()?><div class="form-grid"><div class="field span-6"><label>نوع اطلاعات</label><select name="kind" required><option value="students">دانش‌آموزان</option><option value="teachers">دبیران (قالب قدیمی)</option><option value="personnel">تمام پرسنل (قالب جامع)</option></select></div><div class="field span-6"><label>فایل CSV یا XLSX</label><input type="file" name="spreadsheet" accept=".csv,.xlsx" required></div></div><div class="actions"><button class="btn" type="submit">بررسی و ورود اطلاعات</button></div></form></section>
 <?php if($result):?><section class="card"><h2>نتیجه ورود فایل</h2><div class="report-summary"><div class="summary-pill">نوع اطلاعات <strong><?= $result['kind']==='students'?'دانش‌آموز':($result['kind']==='personnel'?'پرسنل جامع':'دبیر') ?></strong></div><div class="summary-pill">ردیف‌های داده <strong><?=number_format($result['rows'])?></strong></div><div class="summary-pill">جدید <strong><?=number_format($result['created'])?></strong></div><div class="summary-pill">به‌روزرسانی <strong><?=number_format($result['updated'])?></strong></div><div class="summary-pill">خالی/ردشده <strong><?=number_format($result['skipped'])?></strong></div></div></section><?php endif;?>

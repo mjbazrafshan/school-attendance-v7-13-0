@@ -12,6 +12,7 @@ declare(strict_types=1);
 require_once __DIR__.'/student_registration_helpers.php';
 require_once __DIR__.'/student_registration_service.php';
 require_once __DIR__.'/panel_activation.php';
+require_once __DIR__.'/personnel_password_service.php';
 
 /**
  * تابع staff_personnel_code: اجرای بخشی از منطق آموزشی، حساب‌ها یا کنترل دسترسی مرتبط با نام تابع.
@@ -234,7 +235,8 @@ function staff_registration_verify(PDO $pdo,string $pepper,string $code): bool
  */
 function staff_registration_submit(PDO $pdo,string $password,string $confirmation): bool
 {
-    if (strlen($password)<10 || strlen($password)>256 || !hash_equals($password,$confirmation)) return false;
+    if (!hash_equals($password,$confirmation)) return false;
+    try { personnel_password_validate($password,false); } catch (RuntimeException $error) { return false; }
     $hash=password_hash($password,PASSWORD_DEFAULT);
     $pdo->beginTransaction();
     try {
@@ -317,6 +319,7 @@ function staff_registration_review(PDO $pdo,int $requestId,int $adminId,bool $ap
     if ($requestId<1) throw new RuntimeException('درخواست معتبر نیست.');
     $pdo->beginTransaction();
     try {
+        personnel_password_require_admin($pdo,$adminId);
         $q=$pdo->prepare('SELECT * FROM staff_registration_requests WHERE id=? FOR UPDATE');$q->execute([$requestId]);$r=$q->fetch();
         if (!$r || $r['status']!=='pending' || !$r['mobile_verified_at']) throw new RuntimeException('درخواست در انتظار تأیید یافت نشد.');
         $result=['approved'=>false,'username'=>''];
@@ -339,8 +342,8 @@ function staff_registration_review(PDO $pdo,int $requestId,int $adminId,bool $ap
                    || (string)$existing['personnel_code']!==(string)$r['personnel_code'])
                     throw new RuntimeException('اطلاعات پرونده موجود با درخواست مطابقت ندارد. بررسی دستی لازم است.');
                 $uid=(int)$existing['id'];
-                $pdo->prepare("UPDATE users SET active=1,phone=?,password_hash=? WHERE id=? AND role='teacher'")
-                    ->execute([$r['mobile'],$r['password_hash'],$uid]);
+                personnel_password_registration_activate($pdo,$adminId,$uid,(string)$r['password_hash']);
+                $pdo->prepare("UPDATE users SET phone=? WHERE id=? AND role='teacher'")->execute([$r['mobile'],$uid]);
                 $pdo->prepare("UPDATE personnel_profiles SET national_code=?,emergency_mobile=?,mobile_verified_at=NOW() WHERE user_id=?")
                     ->execute([$r['national_code'],$r['emergency_mobile'],$uid]);
                 $username=(string)$existing['username'];

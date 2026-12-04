@@ -28,7 +28,7 @@ if (is_post()) {
             $result=staff_registration_review($pdo,$id,(int)$actor['id'],$approve,$note,($_POST['confirm_privileged']??'')==='1');
             set_flash('success',$approve?'درخواست تأیید و حساب پرسنلی متصل شد. نام کاربری: '.$result['username']:'درخواست رد شد و امکان درخواست مجدد فراهم است.');
         } else throw new RuntimeException('عملیات معتبر نیست.');
-    } catch(Throwable $e) { set_flash('error',$e instanceof RuntimeException?$e->getMessage():'ثبت تصمیم مدیر انجام نشد.'); }
+    } catch(Throwable $e) { set_flash('error',personnel_password_error_message($e)); }
     redirect('admin/staff_registrations.php');
 }
 $rows=$pdo->query("SELECT r.id,r.first_name,r.last_name,r.national_code,r.personnel_code,r.mobile,r.emergency_mobile,r.status,r.mobile_verified_at,r.otp_sent_at,r.otp_expires_at,r.expires_at,r.created_at,r.reviewed_at,r.reviewed_note,p.title AS position_title, (SELECT COUNT(*) FROM admin_position_permissions ap WHERE ap.position_id=r.position_id) AS position_grants
