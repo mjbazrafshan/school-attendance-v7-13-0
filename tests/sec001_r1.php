@@ -221,14 +221,17 @@ $path=getenv('SEC001_R1_TEST_CONFIG');
 if(!$path || !is_file($path)){fwrite(STDERR,"NOT RUN: set SEC001_R1_TEST_CONFIG to private disposable-server configuration\n");exit(2);}
 $settings=require $path;if(($settings['disposable']??false)!==true){fwrite(STDERR,"BLOCKED: disposable-server opt-in required\n");exit(2);}
 $pdo=new PDO('mysql:host='.$settings['host'].';port='.($settings['port']??3306).';charset=utf8mb4',$settings['user'],$settings['password'],[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
-$php=getenv('SEC001_R1_PHP_BIN')?:PHP_BINARY;$database='sec001r1_'.bin2hex(random_bytes(8));$temporary=sys_get_temp_dir().'/sec001r1_http_'.bin2hex(random_bytes(8));$server=null;
+$php=getenv('SEC001_R1_PHP_BIN')?:PHP_BINARY;
+$databasePrefix=stab_database_prefix($settings,'sec001r1');
+$database=$databasePrefix.bin2hex(random_bytes(8));$temporary=sys_get_temp_dir().'/sec001r1_http_'.bin2hex(random_bytes(8));$server=null;
+$created=false;$ownsTemporary=false;
 try {
     echo 'Engine '.$pdo->query('SELECT VERSION()')->fetchColumn().'; PHP '.PHP_VERSION."\n";
-    $pdo->exec('CREATE DATABASE `'.$database.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');$pdo->exec('USE `'.$database.'`');stab_sql($pdo,file_get_contents(__DIR__.'/../database/schema.sql'));
+    $pdo->exec('CREATE DATABASE `'.$database.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');$created=true;$pdo->exec('USE `'.$database.'`');stab_sql($pdo,file_get_contents(__DIR__.'/../database/schema.sql'));
     $admin=sec_user($pdo,'sec_admin','admin');
     if($finding==='' || $finding==='RSEC-01')r1_boundary($pdo,$admin);
     if($finding==='')r1_isolation();
-    mkdir($temporary,0700);r1_copy_webroot(dirname(__DIR__),$temporary.'/app');mkdir($temporary.'/sessions',0700);mkdir($temporary.'/app/config',0700);
+    if(!mkdir($temporary,0700))throw new RuntimeException('Cannot create HTTP directory');$ownsTemporary=true;r1_copy_webroot(dirname(__DIR__),$temporary.'/app');mkdir($temporary.'/sessions',0700);mkdir($temporary.'/app/config',0700);
     $cfg=['db_host'=>$settings['host'].';port='.($settings['port']??3306),'db_name'=>$database,'db_user'=>$settings['user'],'db_pass'=>$settings['password'],'base_url'=>'','registration_enabled'=>false,'registration_otp_pepper'=>'synthetic','limosms_api_key'=>''];
     file_put_contents($temporary.'/app/config/config.php','<?php return '.var_export($cfg,true).';');chmod($temporary.'/app/config/config.php',0600);
     file_put_contents($temporary.'/router.php','<?php $_SERVER["HTTPS"]="on";return false;');$socket=stream_socket_server('tcp://127.0.0.1:0',$errno,$error);$address=stream_socket_get_name($socket,false);fclose($socket);
@@ -243,6 +246,6 @@ try {
 }finally {
     if($pdo->inTransaction())$pdo->rollBack();
     if(is_resource($server)){proc_terminate($server);proc_close($server);}
-    if(is_dir($temporary))stab_remove_tree($temporary);
-    $pdo->exec('DROP DATABASE IF EXISTS `'.$database.'`');
+    if($ownsTemporary)stab_remove_tree($temporary);
+    if($created)$pdo->exec('DROP DATABASE `'.$database.'`');
 }

@@ -1,0 +1,66 @@
+# راهنمای آزمون سامانه
+
+از ریشهٔ مخزن یا با مسیر مطلق ابزار اجرا کنید. PHP CLI نسخهٔ ۸٫۱ به بالا لازم است. ماتریس مصوب PHP 8.1 و PHP 8.4 با MariaDB 10.11 است. برای نظارت بر فرایندها از Linux، افزونه‌های `pcntl` و `posix`، تابع `proc_open` و یک مسیر موقت خصوصی و قابل‌نوشتن بیرون checkout استفاده کنید. Git برای lint و بازیابی fixture لازم است. نسخهٔ عادی PHP را با `openssl`، `zlib`، `filter`، `ctype` و `pdo` اجرا کنید. اجرای یکپارچه به `pdo_mysql`، `session`، `mbstring`، `zip`، `simplexml`، stream و HTTP loopback نیاز دارد.
+
+## آزمون‌های بدون دیتابیس
+
+```bash
+php tools/test_runner.php list
+php tools/test_runner.php quick --json=/tmp/school-quick.json
+php tools/test_runner.php v79_scope_unit
+php tools/test_runner.php lint
+php tools/test_runner.php runner-self-test
+```
+
+`quick` شامل ۳۱ آزمون مستقل، lint فایل‌های PHP و خودآزمایی runner است. فایل جدید PHP ثبت‌شده یا ignore نشده نیز در lint بررسی می‌شود. `config/config.php` از ورودی lint خارج است. انتخاب پیش‌فرض `quick` است.
+
+## آزمون یکپارچه با MariaDB دورریختنی
+
+برای launcher به Bash، Docker محلی، Git، OpenSSL CLI و ابزارهای GNU `sha256sum` و `timeout` نیاز است. Docker باید امکان اجرای کانتینر و انتشار پورت روی loopback را داشته باشد. دستورها حساب، دیتابیس و تنظیمات موقت تولید می‌کنند. کانتینر تازه در `tmpfs` راه می‌افتد و تنها روی یک پورت تصادفی `127.0.0.1` منتشر می‌شود.
+
+```bash
+git fetch --no-tags origin 0c9ff35bd439757f2727d4d5fb6f5c745d9d6a01
+QA_PHP_BIN=php8.1 ./tools/qa_disposable.sh full --json=/tmp/school-full-81.json
+QA_PHP_BIN=php8.4 ./tools/qa_disposable.sh full --json=/tmp/school-full-84.json
+./tools/qa_disposable.sh integration
+./tools/qa_disposable.sh staging-smoke
+./tools/qa_disposable.sh student_staging_smoke
+```
+
+`QA_PHP_BIN` نام یا مسیر یک فایل اجرایی است. پیش‌فرض `php` است. Runner و فرایندهای داخلی همان باینری را به‌کار می‌برند. با `--json=-` گزارش JSON به stdout و خلاصه به stderr می‌رود. مسیر والد فایل گزارش باید موجود و قابل‌نوشتن باشد. `--verbose` خروجی خام فرایندهای آزمون را فقط برای اشکال‌زدایی محلی نمایش می‌دهد.
+
+`integration` چهار کار STAB، SEC، SEC-R1 و DATA را اجرا می‌کند. اجرای کامل STAB سه smoke را هم در webroot مصنوعی اجرا می‌کند. `staging-smoke` فقط سه smoke را با دیتابیس تازه برای هر آزمون اجرا می‌کند. `full` مجموعه‌های `quick` و `integration` را یک بار اجرا می‌کند. اجرای مستقیم فایل‌های قدیمی همچنان از رابط قبلی آن‌ها استفاده می‌کند. برای خودکارسازی از launcher استفاده کنید تا هیچ smoke به تنظیمات نصب محلی دسترسی پیدا نکند.
+
+## خواندن نتیجه
+
+| وضعیت | معنی |
+| --- | --- |
+| `PASS` | فرایند با کد صفر و علامت ساختاری پایان آزمون تمام شده است. |
+| `FAIL` | شکست آزمون، خروج غیرصفر، خروج زودهنگام، سیگنال، timeout یا اشکال در راه‌اندازی فرایند. |
+| `BLOCKED` | پیش‌نیاز یا fixture در دسترس نیست یا پیش‌بررسی دیتابیس ناموفق بوده است. |
+| `NOT RUN` | فایل آزمون موجود یا معتبر نیست، یا اجرای انتخاب‌شده قبل از آن متوقف شده است. |
+| `SKIP` | آزمون با کد رزروشدهٔ ۷۷ انصراف صریح داده است. برای کار اجباری دروازهٔ کیفیت شکست می‌خورد. |
+
+کد خروج runner برای موفقیت ۰، برای رد دروازهٔ کیفیت ۱ و برای خطای فرمان یا زیرساخت runner برابر ۲ است. فایل JSON نسخهٔ قالب، نام مجموعه، نسخه‌های PHP و MariaDB، زمان، نتیجهٔ کلی، شمار وضعیت‌ها و ردیف هر کار را دارد. پوشش smoke در فیلد `covers` ردیف STAB مشخص شده است. گزارش فقط نتیجه‌های ساختاری دارد. launcher پس از پاک‌سازی، گزارش را منتشر می‌کند. در صورت شکست پاک‌سازی، گزارشی با `passed: false`، `launcher_error: cleanup_failed` و `original_exit_code` منتشر می‌شود. در CLI، شکست قبلی حفظ می‌شود و موفقیت قبلی به خروج ۲ تبدیل می‌شود.
+
+## رفع اشکال و پاک‌سازی
+
+- `php_extensions_missing` را با `php -m` برای همان باینری بررسی کنید. `runner_process_support_missing` به قابلیت‌های Linux، POSIX، PCNTL یا `proc_open` مربوط است.
+- برای `historical_schema_unavailable` شیء Git تأییدشده را با دستور fetch بالا دریافت کنید. checkout تک‌شاخه یا shallow ممکن است شیء را نداشته باشد.
+- `database_configuration_missing` در اجرای مستقیم runner برای آزمون DB یعنی باید launcher را اجرا کنید. `database_configuration_unsafe`، `database_unavailable` و `database_identity_unverified` به ترتیب تنظیمات نامعتبر، اتصال ناموفق و هویت تأییدنشده را مشخص می‌کنند. `database_preflight_timeout` یعنی پیش‌بررسی کامل اتصال و marker در مهلت سه‌ثانیه‌ای تمام نشده است.
+- launcher حساب، marker و اسکیمای فضای نام همان اجرا را در خروج عادی یا سیگنال قابل‌رسیدگی پاک می‌کند. کانتینر متعلق به launcher هم حذف می‌شود. سرویس قرضی در اختیار مالک سرویس می‌ماند. پس از `SIGKILL` یا توقف Docker، با `docker ps -a --filter label=org.school.qa=qa001` شناسهٔ کانتینر متعلق به همان اجرا را پیدا و تأیید کنید. اگر کانتینر متعلق به launcher بوده، فقط همان را با `docker rm -fv <container-id>` بردارید. برای سرویس قرضی، مالک سرویس باید پیش از حذف هر حساب یا schema فضای نام همان اجرا را تأیید کند. فقط پوشهٔ موقت همان اجرا را پس از پایان فرایندها از `TMPDIR` بردارید.
+- برای افزودن آزمون، فایل و پیش‌نیاز آن را در `tools/qa/inventory.php` ثبت کنید. آزمون موفق باید به انتهای فایل برسد و assertion شکست‌خورده باید خطای غیرصفر ایجاد کند. برای آزمون DB از دادهٔ مصنوعی، مسیرهای موقت و الگوی allowlist موجود استفاده کنید. اگر مجموعه‌ای آزمون را درون خود اجرا می‌کند، عضو تکراری به همان suite اضافه نکنید.
+
+[گزارش QA-001، موجودی آزمون‌ها و ماتریس اجرای واقعی](codex/QA-001.md)
+
+
+## رگرسیون زیرساخت و سیاست CI
+
+```bash
+python3 tests/qa/ci_trigger.py
+QA_PHP_BIN=php8.4 ./tests/qa/r1.sh
+```
+
+آزمون هدفمند Bash به Docker محلی و `rg` نیاز دارد و سرویس مصنوعی خودش را ایجاد و جمع می‌کند. گزینه‌های `cleanup` و `timeout` زیرمجموعهٔ رگرسیون را اجرا می‌کنند.
+
+push فقط روی شاخه‌های صریحاً مصوب در `on.push.branches` اجرا می‌شود. این فهرست اکنون `fix/personnel-integrity-a3` و `chore/qa-infrastructure-a4` را دارد. هنگام تصویب شاخهٔ توسعهٔ بعدی، سیاست PR و push را با مورد مناسب در `tests/qa/ci_trigger.py` بازبینی کنید. workflow هم push و هم PR به شاخهٔ پایه را برای بازبینی دو revision متفاوت نگه می‌دارد. [گزارش QA-001-R1](codex/QA-001-R1.md)

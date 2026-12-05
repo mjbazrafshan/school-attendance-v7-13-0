@@ -300,24 +300,27 @@ if(defined('DATA001_HELPERS_ONLY')&&DATA001_HELPERS_ONLY===true)return;
 if(($argv[1]??'')==='--http-worker'){$input=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);$client=new SecHttp($input['address']);$client->cookie=$input['cookie'];$response=$client->request($input['path'],$input['form'],$input['rows']);echo json_encode(['status'=>$response[0]],JSON_THROW_ON_ERROR);exit;}
 if(($argv[1]??'')==='--inventory'){echo json_encode(array_values(array_unique(array_merge(data_web_files(),['tests/data001_personnel.php','tests/sec001_personnel.php','tests/stab001_installation.php','database/schema.sql']))),JSON_THROW_ON_ERROR);exit;}
 $path=getenv('DATA001_TEST_CONFIG');if(!$path||!is_file($path)){fwrite(STDERR,"NOT RUN: DATA001_TEST_CONFIG required\n");exit(2);}$settings=require $path;if(($settings['disposable']??false)!==true)exit(2);$pdo=data_pdo($settings);$php=getenv('DATA001_PHP_BIN')?:PHP_BINARY;
+$databasePrefix=stab_database_prefix($settings,'data001');
+
 if(($argv[1]??'')==='--workday-worker') {
-    $input=json_decode((string)fgets(STDIN),true,512,JSON_THROW_ON_ERROR);if(!preg_match('/\Adata001_[a-f0-9]{16}\z/',$input['database']))exit(2);$pdo->exec('USE `'.$input['database'].'`');$pdo->exec('SET SESSION innodb_lock_wait_timeout=30');$pdo->beginTransaction();echo json_encode(['connection'=>(int)$pdo->query('SELECT CONNECTION_ID()')->fetchColumn()])."\n";flush();
+    $input=json_decode((string)fgets(STDIN),true,512,JSON_THROW_ON_ERROR);if(!preg_match('/\A'.$databasePrefix.'[a-f0-9]{16}\z/',$input['database']))exit(2);$pdo->exec('USE `'.$input['database'].'`');$pdo->exec('SET SESSION innodb_lock_wait_timeout=30');$pdo->beginTransaction();echo json_encode(['connection'=>(int)$pdo->query('SELECT CONNECTION_ID()')->fetchColumn()])."\n";flush();
     try{import_personnel_row($pdo,$input['row'],$input['map'],$input['admin']);$pdo->commit();$reply=['accepted'=>true];}catch(Throwable $error){if($pdo->inTransaction())$pdo->rollBack();$reply=['accepted'=>false,'error'=>$error->getMessage()];}echo json_encode($reply,JSON_THROW_ON_ERROR)."\n";exit;
 }
 if(($argv[1]??'')==='--worker') {
-    $input=json_decode((string)fgets(STDIN),true,512,JSON_THROW_ON_ERROR);if(!preg_match('/\Adata001_[a-f0-9]{16}\z/',$input['database']))exit(2);$pdo->exec('USE `'.$input['database'].'`');$pdo->exec('SET SESSION innodb_lock_wait_timeout=30');$pdo->beginTransaction();
+    $input=json_decode((string)fgets(STDIN),true,512,JSON_THROW_ON_ERROR);if(!preg_match('/\A'.$databasePrefix.'[a-f0-9]{16}\z/',$input['database']))exit(2);$pdo->exec('USE `'.$input['database'].'`');$pdo->exec('SET SESSION innodb_lock_wait_timeout=30');$pdo->beginTransaction();
     $id=$input['id']?:sec_user($pdo,$input['name']);$pdo->prepare('UPDATE data_barrier SET value=value+1 WHERE id=?')->execute([$input['worker']]);echo json_encode(['id'=>$id,'connection'=>(int)$pdo->query('SELECT CONNECTION_ID()')->fetchColumn()])."\n";flush();fgets(STDIN);
     try {if($input['operation']==='reset')personnel_password_admin_reset($pdo,$input['admin'],$id,'ConcurrentPassword42!');else personnel_profile_save($pdo,$id,$input['patch']);echo json_encode(['success'=>true])."\n";flush();fgets(STDIN);$pdo->commit();}
     catch(Throwable $error){if($pdo->inTransaction())$pdo->rollBack();echo json_encode(['success'=>false,'type'=>get_class($error)])."\n";flush();fgets(STDIN);}exit;
 }
-$database='data001_'.bin2hex(random_bytes(8));$temporary=sys_get_temp_dir().'/data001_http_'.bin2hex(random_bytes(8));$server=null;
+$database=$databasePrefix.bin2hex(random_bytes(8));$temporary=sys_get_temp_dir().'/data001_http_'.bin2hex(random_bytes(8));$server=null;
 $activeOnly=str_starts_with($argv[1]??'','--active-only=')?substr($argv[1],strlen('--active-only=')):null;
 if($activeOnly!==null && !in_array($activeOnly,['teachers','personnel'],true))exit(2);
+$created=false;$ownsTemporary=false;
 try {
-    echo 'Engine '.$pdo->query('SELECT VERSION()')->fetchColumn().'; PHP '.PHP_VERSION."\n";$pdo->exec('CREATE DATABASE `'.$database.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');$pdo->exec('USE `'.$database.'`');stab_sql($pdo,file_get_contents(__DIR__.'/../database/schema.sql'));
+    echo 'Engine '.$pdo->query('SELECT VERSION()')->fetchColumn().'; PHP '.PHP_VERSION."\n";$pdo->exec('CREATE DATABASE `'.$database.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');$created=true;$pdo->exec('USE `'.$database.'`');stab_sql($pdo,file_get_contents(__DIR__.'/../database/schema.sql'));
     $admin=sec_user($pdo,'sec_admin','admin');$pdo->exec('CREATE TABLE data_barrier(id INT PRIMARY KEY,value INT NOT NULL) ENGINE=InnoDB');$pdo->exec('INSERT INTO data_barrier VALUES(0,0),(1,0)');
     if(($argv[1]??'')!=='--identity-only' && $activeOnly===null){data_profile_tests($pdo,$admin);data_isolation();}
-    mkdir($temporary,0700);data_copy(dirname(__DIR__),$temporary.'/app');mkdir($temporary.'/sessions',0700);mkdir($temporary.'/app/config',0700);
+    if(!mkdir($temporary,0700))throw new RuntimeException('Cannot create HTTP directory');$ownsTemporary=true;data_copy(dirname(__DIR__),$temporary.'/app');mkdir($temporary.'/sessions',0700);mkdir($temporary.'/app/config',0700);
     $cfg=['db_host'=>$settings['host'].';port='.($settings['port']??3306),'db_name'=>$database,'db_user'=>$settings['user'],'db_pass'=>$settings['password'],'base_url'=>'','registration_enabled'=>false,'registration_otp_pepper'=>'synthetic','limosms_api_key'=>''];file_put_contents($temporary.'/app/config/config.php','<?php return '.var_export($cfg,true).';');chmod($temporary.'/app/config/config.php',0600);file_put_contents($temporary.'/router.php','<?php $_SERVER["HTTPS"]="on";return false;');
     $socket=stream_socket_server('tcp://127.0.0.1:0',$errno,$error);$address=stream_socket_get_name($socket,false);fclose($socket);$server=proc_open([$php,'-d','session.save_path='.$temporary.'/sessions','-d','display_errors=1','-S',$address,'-t',$temporary.'/app',$temporary.'/router.php'],[0=>['file','/dev/null','r'],1=>['file',$temporary.'/server.log','a'],2=>['file',$temporary.'/server.log','a']],$pipes);if(!is_resource($server))throw new RuntimeException('DATA HTTP server unavailable');$ready=false;
     for($i=0;$i<60;$i++){$probe=@stream_socket_client('tcp://'.$address,$errno,$error,.1);if($probe){fclose($probe);$ready=true;break;}usleep(50000);}data_check($ready,'DATA HTTP server starts');$manager=new SecHttp($address);data_check($manager->login('sec_admin','OldSynthetic42!'),'real administrator login');
@@ -329,4 +332,4 @@ try {
     }
     foreach(['personnel_profiles','personnel_password_state','personnel_password_events'] as $table)data_check((int)$pdo->query('SELECT COUNT(*) FROM '.$table.' t LEFT JOIN users u ON u.id=t.user_id WHERE u.id IS NULL')->fetchColumn()===0,'no orphan records in '.$table);
     echo 'PASS DATA-001: '.$dataChecks." checks\n";
-}finally{if($pdo->inTransaction())$pdo->rollBack();if(is_resource($server)){proc_terminate($server);proc_close($server);}if(is_dir($temporary))stab_remove_tree($temporary);$pdo->exec('DROP DATABASE IF EXISTS `'.$database.'`');}
+}finally{if($pdo->inTransaction())$pdo->rollBack();if(is_resource($server)){proc_terminate($server);proc_close($server);}if($ownsTemporary)stab_remove_tree($temporary);if($created)$pdo->exec('DROP DATABASE `'.$database.'`');}

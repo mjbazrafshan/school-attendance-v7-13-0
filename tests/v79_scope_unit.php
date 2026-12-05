@@ -41,10 +41,25 @@ $staff=file_get_contents($root.'/admin/teachers.php');
 $common=file_get_contents($root.'/includes/app.php');
 if(!str_contains($people,"$".'isRealAdmin?\'admin\':\'teacher\'')){
     // Must not always pass 'admin' to service.
-    if(!str_contains($people,"?\x27admin\x27:\x27teacher\x27")) exit("FAIL: real role missing\n");
+    if(!str_contains($people,"?\x27admin\x27:\x27teacher\x27")) {
+        fwrite(STDERR, "FAIL: real role missing\n");
+        exit(1);
+    }
 }
-if(!str_contains($scopes,'require_real_admin();'))exit("FAIL: discipline scope delegation\n");
-if(!str_contains($staff,'$managerId!==$oldManager'))exit("FAIL: org hierarchy edit guard\n");
-if(!str_contains($common,'admin_authorize_post('))exit("FAIL: operation guard absent\n");
-if(!str_contains($people,'personnel_descendants('))exit("FAIL: personnel GET scope absent\n");
+if(!str_contains($scopes,'require_real_admin();')) {
+    fwrite(STDERR, "FAIL: discipline scope delegation\n");
+    exit(1);
+}
+if(!str_contains($staff,'$managerId!==$oldManager')) {
+    fwrite(STDERR, "FAIL: org hierarchy edit guard\n");
+    exit(1);
+}
+if(!str_contains($common,'admin_authorize_post(')) {
+    fwrite(STDERR, "FAIL: operation guard absent\n");
+    exit(1);
+}
+if(!str_contains($people,'personnel_descendants(')) {
+    fwrite(STDERR, "FAIL: personnel GET scope absent\n");
+    exit(1);
+}
 echo 'PASS: '.(count($checks)+5)." ACL scope assertions (without MySQL)\n";

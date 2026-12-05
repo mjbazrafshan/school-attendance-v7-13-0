@@ -21,6 +21,7 @@ if (($settings['disposable'] ?? false) !== true) {
 }
 $root = dirname(__DIR__);
 $php = getenv('STAB001_PHP_BIN') ?: PHP_BINARY;
+$databasePrefix = stab_database_prefix($settings, 'stab001');
 $dsn = 'mysql:host=' . $settings['host'] . ';port=' . ($settings['port'] ?? 3306) . ';charset=utf8mb4';
 $pdo = new PDO($dsn, $settings['user'], $settings['password'], [
     PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
@@ -31,7 +32,7 @@ $pdo = new PDO($dsn, $settings['user'], $settings['password'], [
 // Subprocess entry point used to exercise two simultaneous connections.
 if (($argv[1] ?? '') === '--provision-worker') {
     $database = $argv[2] ?? '';
-    if (!preg_match('/\Astab001_[a-f0-9]{16}\z/', $database)) exit(2);
+    if (!preg_match('/\A' . $databasePrefix . '[a-f0-9]{16}\z/', $database)) exit(2);
     $pdo->exec('USE `' . $database . '`');
     $payload = json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
     try {
@@ -42,6 +43,17 @@ if (($argv[1] ?? '') === '--provision-worker') {
         echo 'closed';
     }
     exit;
+}
+
+/** Scope disposable launcher databases to one run while retaining the direct-test naming contract. */
+function stab_database_prefix(array $settings, string $suite): string
+{
+    $scope = $settings['database_scope'] ?? null;
+    if ($scope === null) return $suite . '_';
+    if (!is_string($scope) || preg_match('/\A[a-f0-9]{16}\z/', $scope) !== 1) {
+        throw new RuntimeException('Invalid disposable database scope');
+    }
+    return 'qa_' . $scope . '_' . $suite . '_';
 }
 
 function stab_check(bool $ok, string $message): void
@@ -255,6 +267,46 @@ function stab_negative_cases(): array
     ];
 }
 
+function stab_smoke_files(): array
+{
+    return ['student_staging_smoke.php', 'v74_staging_smoke.php', 'v75_staging_smoke.php'];
+}
+
+function stab_run_smoke(string $php, string $temporary, string $test): void
+{
+    if (!in_array($test, stab_smoke_files(), true)) {
+        throw new RuntimeException('Unknown staging smoke');
+    }
+    $script = 'require $argv[1]; fwrite(fopen("php://fd/3", "wb"), "complete");';
+    $child = proc_open([$php, '-d', 'session.save_path=' . $temporary . '/sessions',
+        '-r', $script, $temporary . '/app/tests/' . $test], [
+        0 => ['file','/dev/null','r'], 1 => ['pipe','w'], 2 => ['pipe','w'], 3 => ['pipe','w'],
+    ], $pipes);
+    if (!is_resource($child)) throw new RuntimeException('Cannot start staging smoke');
+    $output = stream_get_contents($pipes[1]);
+    $stderr = stream_get_contents($pipes[2]);
+    $completion = stream_get_contents($pipes[3]);
+    foreach ($pipes as $pipe) fclose($pipe);
+    stab_check(proc_close($child) === 0 && $completion === 'complete' && $stderr === ''
+        && str_contains($output, 'PASS'), 'isolated ' . $test);
+}
+
+function stab_webroot_config(array $settings, string $temporary, string $database, string $key): void
+{
+    if (!mkdir($temporary . '/app/config', 0700) || !mkdir($temporary . '/sessions', 0700)) {
+        throw new RuntimeException('Cannot create private test config directories');
+    }
+    $configuration = ['db_host' => $settings['host'] . ';port=' . ($settings['port'] ?? 3306),
+        'db_name' => $database, 'db_user' => $settings['user'], 'db_pass' => $settings['password'],
+        'base_url' => '', 'setup_key' => $key, 'registration_enabled' => false,
+        'registration_otp_pepper' => '', 'limosms_api_key' => ''];
+    $path = $temporary . '/app/config/config.php';
+    if (file_put_contents($path, '<?php return ' . var_export($configuration, true) . ';') === false
+        || !chmod($path, 0600)) {
+        throw new RuntimeException('Cannot write private test configuration');
+    }
+}
+
 /** Exercises the actual HTTP pages in a temporary copy behind a simulated TLS terminator. */
 function stab_http(PDO $pdo, array $settings, string $php, string $root, string $database, string $key): void
 {
@@ -262,15 +314,8 @@ function stab_http(PDO $pdo, array $settings, string $php, string $root, string 
     if (!mkdir($temporary, 0700)) throw new RuntimeException('Cannot create HTTP test directory');
     $process = null;
     try {
-        mkdir($temporary . '/sessions', 0700);
         stab_copy_webroot($root, $temporary . '/app');
-        mkdir($temporary . '/app/config', 0700);
-        $configuration = ['db_host' => $settings['host'] . ';port=' . ($settings['port'] ?? 3306),
-            'db_name' => $database, 'db_user' => $settings['user'], 'db_pass' => $settings['password'],
-            'base_url' => '', 'setup_key' => $key, 'registration_enabled' => false,
-            'registration_otp_pepper' => '', 'limosms_api_key' => ''];
-        file_put_contents($temporary . '/app/config/config.php', '<?php return ' . var_export($configuration, true) . ';');
-        chmod($temporary . '/app/config/config.php', 0600);
+        stab_webroot_config($settings, $temporary, $database, $key);
         // The router is a test-only trusted proxy. It also exposes a plaintext-denial check.
         $router = $temporary . '/router.php';
         file_put_contents($router, '<?php if (!isset($_GET["plaintext_test"])) $_SERVER["HTTPS"]="on"; return false;');
@@ -341,12 +386,8 @@ function stab_http(PDO $pdo, array $settings, string $php, string $root, string 
             'password' => $password, 'captcha' => (string)$answer])[0] === 302, 'staff login binds password-state version');
         [$status, $html] = $request('/teacher/password.php');
         stab_check($status === 200 && str_contains($html, 'رمز شما توسط مدیر بازنشانی شده است'), 'staff session and mandatory password-change state work');
-        foreach (['student_staging_smoke.php', 'v74_staging_smoke.php', 'v75_staging_smoke.php'] as $test) {
-            $child = proc_open([$php, '-d', 'session.save_path=' . $temporary . '/sessions', $temporary . '/app/tests/' . $test],
-                [0 => ['file','/dev/null','r'], 1 => ['pipe','w'], 2 => ['pipe','w']], $pipes);
-            $output = stream_get_contents($pipes[1]); $stderr = stream_get_contents($pipes[2]);
-            fclose($pipes[1]); fclose($pipes[2]);
-            stab_check(proc_close($child) === 0 && $stderr === '' && str_contains($output, 'PASS'), 'isolated ' . $test);
+        foreach (stab_smoke_files() as $test) {
+            stab_run_smoke($php, $temporary, $test);
         }
     } finally {
         if (is_resource($process)) { proc_terminate($process); proc_close($process); }
@@ -354,10 +395,35 @@ function stab_http(PDO $pdo, array $settings, string $php, string $root, string 
     }
 }
 
+if (str_starts_with($argv[1] ?? '', '--smoke-only=')) {
+    $smoke = substr($argv[1], strlen('--smoke-only='));
+    if (!in_array($smoke, stab_smoke_files(), true)) exit(2);
+    $temporary = sys_get_temp_dir() . '/stab001_smoke_' . bin2hex(random_bytes(8));
+    if (!mkdir($temporary, 0700)) throw new RuntimeException('Cannot create smoke test directory');
+    $database = $databasePrefix . bin2hex(random_bytes(8));
+    $created = false;
+    try {
+        $pdo->exec('CREATE DATABASE `' . $database . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+        $created = true;
+        $pdo->exec('USE `' . $database . '`');
+        stab_sql($pdo, file_get_contents($root . '/database/schema.sql'));
+        stab_copy_webroot($root, $temporary . '/app');
+        stab_webroot_config($settings, $temporary, $database, bin2hex(random_bytes(32)));
+        stab_run_smoke($php, $temporary, $smoke);
+    } finally {
+        try {
+            stab_remove_tree($temporary);
+        } finally {
+            if ($created) $pdo->exec('DROP DATABASE `' . $database . '`');
+        }
+    }
+    return;
+}
+
 $databases = [];
 try {
     echo 'Engine ' . $pdo->query('SELECT VERSION()')->fetchColumn() . '; PHP ' . PHP_VERSION . "\n";
-    $database = 'stab001_' . bin2hex(random_bytes(8));
+    $database = $databasePrefix . bin2hex(random_bytes(8));
     $pdo->exec('CREATE DATABASE `' . $database . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
     $databases[] = $database;
     $pdo->exec('USE `' . $database . '`');
@@ -395,7 +461,7 @@ try {
     $historical = $settings['historical_schema'] ?? '';
     if ($historical !== '') {
         stab_check(hash_file('sha256', $historical) === '833ad1f8c3962ac0b384003b4879c05d9d4210e046929fd0d106c668828f57e5', 'pinned 0c9ff35 historical schema');
-        $upgradeDb = 'stab001_' . bin2hex(random_bytes(8));
+        $upgradeDb = $databasePrefix . bin2hex(random_bytes(8));
         $pdo->exec('CREATE DATABASE `' . $upgradeDb . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
         $databases[] = $upgradeDb;
         $pdo->exec('USE `' . $upgradeDb . '`');
@@ -459,7 +525,7 @@ try {
         LEFT JOIN personnel_password_state pps ON pps.user_id=u.id WHERE u.username=?');
     $query->execute([$admins[0]['username']]);
     stab_check((int)$query->fetchColumn() > 0, 'login password-state join succeeds');
-    $httpDb = 'stab001_' . bin2hex(random_bytes(8));
+    $httpDb = $databasePrefix . bin2hex(random_bytes(8));
     $pdo->exec('CREATE DATABASE `' . $httpDb . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
     $databases[] = $httpDb;
     $pdo->exec('USE `' . $httpDb . '`');

@@ -36,9 +36,13 @@ check($v['date']==='2026-12-03' && $v['time']==='08:05:00' && $v['duration']===9
 foreach([
  ['assessment_type'=>'arbitrary'],['duration_minutes'=>'601'],['starts_at'=>'25:40'],['max_score'=>'0'],['held_on'=>'not-date'],['title'=>'']
 ] as $mut){
- try{assessment_admin_validate(array_replace($data,$mut));check(false,'bad assessment data rejected');}catch(RuntimeException $e){check(true,'bad assessment data rejected');}
+ $rejected=false;
+ try{assessment_admin_validate(array_replace($data,$mut));}catch(RuntimeException $e){$rejected=true;}
+ check($rejected,'bad assessment data rejected');
 }
-try{assessment_admin_guard(['role'=>'teacher','active'=>1]);check(false,'teacher not admin');}catch(RuntimeException $e){check(true,'teacher not admin');}
+$rejected=false;
+try{assessment_admin_guard(['role'=>'teacher','active'=>1]);}catch(RuntimeException $e){$rejected=true;}
+check($rejected,'teacher not admin');
 assessment_admin_guard(['role'=>'admin','active'=>1]);check(true,'admin accepted');
 $root=dirname(__DIR__);
 $nav=file_get_contents($root.'/includes/header.php');

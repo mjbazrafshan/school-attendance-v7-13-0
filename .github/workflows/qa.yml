@@ -1,0 +1,88 @@
+name: QA
+
+on:
+  pull_request:
+    branches: [fix/personnel-integrity-a3]
+  push:
+    branches: [fix/personnel-integrity-a3, chore/qa-infrastructure-a4]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: QA / PHP ${{ matrix.php }} / MariaDB 10.11
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - php: '8.1'
+            image: php:8.1-cli-alpine@sha256:7949370448b0b4d9787776dc5968e0fd8d48763292344b5fbf21539441228a98
+          - php: '8.4'
+            image: php:8.4-cli-alpine@sha256:d64c04fbee7a93c48226fe40380b5e121856d90739dadb7c74574f9995338700
+
+    services:
+      mariadb:
+        image: mariadb:10.11@sha256:aed943ea1f5904cc600bc1459fb25fe09b1a4cf76b6c1ef9a65af57a8b9f1738
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+          MARIADB_ROOT_HOST: localhost
+        options: >-
+          --tmpfs /var/lib/mysql
+          --label org.school.qa=qa001
+          --publish 127.0.0.1::3306
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+
+    steps:
+      - name: Check out source and historical refs
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build PHP CLI for QA
+        env:
+          PHP_IMAGE: ${{ matrix.image }}
+        run: docker build --build-arg "PHP_IMAGE=$PHP_IMAGE" --tag school-qa-php --file tools/qa/php.Dockerfile tools/qa
+
+      - name: Run full quality gate
+        env:
+          QA_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          QA_SERVICE: ${{ job.services.mariadb.id }}
+        run: |
+          export QA_CI_ROOT="$GITHUB_WORKSPACE"
+          export QA_CI_TEMP="$RUNNER_TEMP/school-qa"
+          install -d -m 700 "$QA_CI_TEMP" "$QA_CI_TEMP/reports"
+          qa_php() {
+            exec docker run --rm --init --network host --user "$(id -u):$(id -g)" \
+              --mount "type=bind,src=$QA_CI_ROOT,dst=$QA_CI_ROOT,readonly" \
+              --mount "type=bind,src=$QA_CI_TEMP,dst=$QA_CI_TEMP" \
+              -e "TMPDIR=$QA_CI_TEMP" --workdir "$QA_CI_ROOT" school-qa-php php "$@"
+          }
+          export -f qa_php
+          if [[ "$QA_DIFF_BASE" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$QA_DIFF_BASE^{commit}" 2>/dev/null; then
+            git diff --check "$QA_DIFF_BASE" HEAD
+          else
+            git show --format= --check HEAD
+          fi
+          TMPDIR="$QA_CI_TEMP" QA_PHP_BIN=qa_php ./tools/qa_disposable.sh --service "$QA_SERVICE" \
+            full --json="$QA_CI_TEMP/reports/qa.json"
+
+      - name: Upload sanitized report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-php-${{ matrix.php }}
+          path: ${{ runner.temp }}/school-qa/reports/qa.json
+          if-no-files-found: warn
+          retention-days: 7

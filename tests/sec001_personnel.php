@@ -192,7 +192,7 @@ final class SecHttp {
     }
 }
 function sec_http_tests(PDO $pdo,array $settings,string $database,int $admin,string $php): void {
-    $temporary=sys_get_temp_dir().'/sec001_http_'.bin2hex(random_bytes(8));mkdir($temporary,0700);$process=null;
+    $temporary=sys_get_temp_dir().'/sec001_http_'.bin2hex(random_bytes(8));if(!mkdir($temporary,0700))throw new RuntimeException('Cannot create SEC HTTP directory');$process=null;
     try {
         sec_copy_webroot(dirname(__DIR__),$temporary.'/app');mkdir($temporary.'/sessions',0700);mkdir($temporary.'/app/config',0700);
         $configuration=['db_host'=>$settings['host'].';port='.($settings['port']??3306),'db_name'=>$database,'db_user'=>$settings['user'],'db_pass'=>$settings['password'],'base_url'=>'','registration_enabled'=>false,'limosms_api_key'=>'','registration_otp_pepper'=>'synthetic'];
@@ -406,8 +406,10 @@ $settings=require $path;
 if(($settings['disposable']??false)!==true){fwrite(STDERR,"BLOCKED: disposable-server opt-in required\n");exit(2);}
 $pdo=new PDO('mysql:host='.$settings['host'].';port='.($settings['port']??3306).';charset=utf8mb4',$settings['user'],$settings['password'],[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
 $php=getenv('SEC001_PHP_BIN')?:PHP_BINARY;
+$databasePrefix=stab_database_prefix($settings,'sec001');
+
 if(($argv[1]??'')==='--worker') {
-    $database=$argv[2]??'';if(!preg_match('/\Asec001_[a-f0-9]{16}\z/',$database))exit(2);$pdo->exec('USE `'.$database.'`');
+    $database=$argv[2]??'';if(!preg_match('/\A'.$databasePrefix.'[a-f0-9]{16}\z/',$database))exit(2);$pdo->exec('USE `'.$database.'`');
     $pdo->exec('SET SESSION innodb_lock_wait_timeout=10');
     $input=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);
     $pdo->beginTransaction();
@@ -420,10 +422,11 @@ if(($argv[1]??'')==='--worker') {
     } catch(Throwable $error){if($pdo->inTransaction())$pdo->rollBack();throw $error;}
     echo "done\n";exit;
 }
-$database='sec001_'.bin2hex(random_bytes(8));
+$database=$databasePrefix.bin2hex(random_bytes(8));
+$created=false;
 try {
     echo 'Engine '.$pdo->query('SELECT VERSION()')->fetchColumn().'; PHP '.PHP_VERSION."\n";
-    $pdo->exec('CREATE DATABASE `'.$database.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');$pdo->exec('USE `'.$database.'`');
+    $pdo->exec('CREATE DATABASE `'.$database.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');$created=true;$pdo->exec('USE `'.$database.'`');
     stab_sql($pdo,file_get_contents(__DIR__.'/../database/schema.sql'));
     $admin=sec_user($pdo,'sec_admin','admin');
     $only=str_starts_with($argv[1]??'','--control=')?substr($argv[1],10):'';
@@ -440,5 +443,5 @@ try {
     echo "PASS: SEC-001 complete\n";
 } finally {
     if($pdo->inTransaction())$pdo->rollBack();
-    $pdo->exec('DROP DATABASE IF EXISTS `'.$database.'`');
+    if($created)$pdo->exec('DROP DATABASE `'.$database.'`');
 }
