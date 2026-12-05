@@ -13,6 +13,7 @@ require_once __DIR__.'/student_registration_helpers.php';
 require_once __DIR__.'/student_registration_service.php';
 require_once __DIR__.'/panel_activation.php';
 require_once __DIR__.'/personnel_password_service.php';
+require_once __DIR__.'/personnel_profile_service.php';
 
 /**
  * تابع staff_personnel_code: اجرای بخشی از منطق آموزشی، حساب‌ها یا کنترل دسترسی مرتبط با نام تابع.
@@ -325,17 +326,22 @@ function staff_registration_review(PDO $pdo,int $requestId,int $adminId,bool $ap
         $result=['approved'=>false,'username'=>''];
         if ($approve) {
             if(!is_string($r['password_hash']) || $r['password_hash']==='' || !password_get_info((string)$r['password_hash'])['algo']) throw new RuntimeException('رمز ثبت‌شده معتبر نیست؛ درخواست مجدداً ثبت شود.');
-            $q=$pdo->prepare('SELECT id FROM personnel_positions WHERE id=? AND active=1 FOR UPDATE');$q->execute([(int)$r['position_id']]);
+            $q=$pdo->prepare('SELECT id FROM personnel_positions WHERE id=? AND active=1 LOCK IN SHARE MODE');$q->execute([(int)$r['position_id']]);
             if(!$q->fetchColumn()) throw new RuntimeException('سمت غیرفعال شده است؛ درخواست را رد و مجدداً ثبت کنید.');
             $q=$pdo->prepare('SELECT COUNT(*) FROM admin_position_permissions WHERE position_id=?');$q->execute([(int)$r['position_id']]);
             if((int)$q->fetchColumn()>0 && !$privilegedConfirmed) throw new RuntimeException('این سمت دسترسی مدیریتی دارد؛ تأیید صریح سطح دسترسی لازم است.');
             $q=$pdo->prepare("SELECT u.id,u.role,u.first_name,u.last_name,u.username,pp.position_id,pp.national_code,pp.personnel_code
                 FROM personnel_profiles pp JOIN users u ON u.id=pp.user_id
-                WHERE pp.personnel_code=? OR pp.national_code=? FOR UPDATE");
+                WHERE pp.personnel_code=? OR pp.national_code=?");
             $q->execute([$r['personnel_code'],$r['national_code']]);$matches=$q->fetchAll();
             if(count($matches)>1) throw new RuntimeException('کد ملی و کد پرسنلی به دو پرونده متفاوت اشاره دارند. ابتدا اطلاعات را اصلاح کنید.');
             $existing=$matches[0]??null;
             if ($existing) {
+                personnel_profile_target($pdo,(int)$existing['id']);
+                personnel_profile_locked($pdo,(int)$existing['id']);
+                $q=$pdo->prepare('SELECT u.id,u.role,u.first_name,u.last_name,u.username,pp.position_id,pp.national_code,pp.personnel_code FROM users u JOIN personnel_profiles pp ON pp.user_id=u.id WHERE u.id=? FOR UPDATE');
+                $q->execute([(int)$existing['id']]);$existing=$q->fetch();
+                if(!$existing)throw new RuntimeException('پرونده هم‌زمان تغییر کرده است؛ بررسی دستی لازم است.');
                 if ($existing['role']!=='teacher' || trim($existing['first_name'])!==trim($r['first_name']) || trim($existing['last_name'])!==trim($r['last_name'])
                    || ($existing['national_code']!==null && $existing['national_code']!==$r['national_code'])
                    || (int)($existing['position_id']??0)!==(int)$r['position_id']
@@ -343,9 +349,8 @@ function staff_registration_review(PDO $pdo,int $requestId,int $adminId,bool $ap
                     throw new RuntimeException('اطلاعات پرونده موجود با درخواست مطابقت ندارد. بررسی دستی لازم است.');
                 $uid=(int)$existing['id'];
                 personnel_password_registration_activate($pdo,$adminId,$uid,(string)$r['password_hash']);
-                $pdo->prepare("UPDATE users SET phone=? WHERE id=? AND role='teacher'")->execute([$r['mobile'],$uid]);
-                $pdo->prepare("UPDATE personnel_profiles SET national_code=?,emergency_mobile=?,mobile_verified_at=NOW() WHERE user_id=?")
-                    ->execute([$r['national_code'],$r['emergency_mobile'],$uid]);
+                personnel_profile_phone($pdo,$uid,(string)$r['mobile']);
+                personnel_profile_save($pdo,$uid,['national_code'=>$r['national_code'],'emergency_mobile'=>$r['emergency_mobile'],'mobile_verified_at'=>$pdo->query('SELECT NOW()')->fetchColumn()]);
                 $username=(string)$existing['username'];
             } else {
                 $username=$r['national_code'];
@@ -354,8 +359,7 @@ function staff_registration_review(PDO $pdo,int $requestId,int $adminId,bool $ap
                 $pdo->prepare("INSERT INTO users(username,password_hash,role,first_name,last_name,phone,active) VALUES(?,?,'teacher',?,?,?,1)")
                     ->execute([$username,$r['password_hash'],$r['first_name'],$r['last_name'],$r['mobile']]);
                 $uid=(int)$pdo->lastInsertId();
-                $pdo->prepare("INSERT INTO personnel_profiles(user_id,position_id,personnel_code,national_code,emergency_mobile,mobile_verified_at,registration_source) VALUES(?,?,?,?,?,NOW(),'self_registration')")
-                    ->execute([$uid,$r['position_id'],$r['personnel_code'],$r['national_code'],$r['emergency_mobile']]);
+                personnel_profile_save($pdo,$uid,['position_id'=>(int)$r['position_id'],'personnel_code'=>$r['personnel_code'],'national_code'=>$r['national_code'],'emergency_mobile'=>$r['emergency_mobile'],'mobile_verified_at'=>$pdo->query('SELECT NOW()')->fetchColumn(),'registration_source'=>'self_registration']);
             }
             $pdo->prepare("UPDATE staff_registration_requests SET status='approved',linked_user_id=?,password_hash=NULL,reviewed_by=?,reviewed_at=NOW(),reviewed_note=? WHERE id=?")
                 ->execute([$uid,$adminId,$note,$requestId]);

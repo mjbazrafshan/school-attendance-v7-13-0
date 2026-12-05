@@ -16,6 +16,7 @@ function sec_webroot_files(): array {
     return array_merge(stab_webroot_files(), [
         'admin/teachers.php','admin/import.php','teacher/index.php',
         'includes/import_helpers.php','includes/personnel_import.php','includes/student_history.php',
+        'includes/personnel_profile_service.php',
         'includes/student_username.php','includes/student_registration_helpers.php',
         'includes/student_registration_service.php','includes/student_portal_helpers.php',
         'includes/sms_limosms.php','includes/schedule_helpers.php',

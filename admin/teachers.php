@@ -11,6 +11,7 @@
 require __DIR__.'/../includes/app.php';
 require_once __DIR__.'/../includes/student_registration_helpers.php';
 require_once __DIR__.'/../includes/personnel_password_service.php';
+require_once __DIR__.'/../includes/personnel_profile_service.php';
 $adminActor=require_admin();
 $realAdmin=($adminActor['role']==='admin');
 $pageTitle = 'مدیریت پرسنل';
@@ -36,7 +37,7 @@ if (is_post()) {
    $positionId=(int)($_POST['position_id']??0); $custom=post_string('custom_position_title',120); $managerId=(int)($_POST['manager_user_id']??0); $code=post_string('personnel_code',60); $nationalRaw=post_string('national_code',20); $nationalCode=$nationalRaw!==''?registration_national_code($nationalRaw):null; $emergencyRaw=post_string('emergency_mobile',24); $emergencyPhone=$emergencyRaw!==''?registration_mobile($emergencyRaw):null; $note=post_string('notes',500); $attendanceShift=post_string('attendance_shift',20); if(!in_array($attendanceShift,['morning','afternoon','both'],true)) $attendanceShift='morning';
    if(!$username||!$first||!$last) throw new RuntimeException('نام کاربری، نام و نام خانوادگی الزامی است.');
    if(($nationalRaw!=='' && $nationalCode===null) || ($emergencyRaw!=='' && $emergencyPhone===null)) throw new RuntimeException('کد ملی یا موبایل اضطراری معتبر نیست.');
-   if(!$positionId && !$custom) throw new RuntimeException('سمت را انتخاب کنید یا عنوان سمت جدید را وارد کنید.');
+   if(!$positionId && !$custom && (!$id || array_key_exists('position_id',$_POST))) throw new RuntimeException('سمت را انتخاب کنید یا عنوان سمت جدید را وارد کنید.');
    if(!$id) personnel_password_validate($password,false);
    if($id>0 && $password!=='') throw new RuntimeException('برای تغییر رمز همکار موجود از دکمه بازنشانی رمز استفاده کنید.');
    if($managerId===$id && $id>0) throw new RuntimeException('هر فرد نمی‌تواند مسئول مستقیم خودش باشد.');
@@ -49,6 +50,11 @@ if (is_post()) {
     $workdays[(int)$dayValue]=(int)$dayValue;
    }
    $pdo->beginTransaction();
+   $oldProfile=$id>0?personnel_profile_locked($pdo,$id):null;
+   if($id>0) {
+    if(!array_key_exists('manager_user_id',$_POST))$managerId=(int)($oldProfile['manager_user_id']??0);
+    if(!array_key_exists('position_id',$_POST) && $custom==='')$positionId=(int)($oldProfile['position_id']??0);
+   }
    if(!$realAdmin){
      // مجوز ویرایش مشخصات پرسنل اجازه تغییر سلسله‌مراتب سازمانی را نمی‌دهد.
      // رابطهٔ manager_user_id در مسیر teacher/personnel.php خودْ دسترسی می‌سازد.
@@ -86,18 +92,23 @@ if (is_post()) {
    }
    if($custom!=='') { $st=$pdo->prepare('SELECT id FROM personnel_positions WHERE title=?');$st->execute([$custom]);$found=(int)$st->fetchColumn(); if(!$found){$st=$pdo->prepare('INSERT INTO personnel_positions(title,is_system) VALUES(?,0)');$st->execute([$custom]);$found=(int)$pdo->lastInsertId();} $positionId=$found; }
    if(!$realAdmin && personnel_has_delegated_rights($pdo,0,$positionId)) throw new RuntimeException('تخصیص سمت دارای مجوز مدیریتی فقط توسط مدیر اصلی امکان‌پذیر است.');
-   $previousPhone=null; if($id>0){$oldPhoneQuery=$pdo->prepare('SELECT phone FROM users WHERE id=? FOR UPDATE');$oldPhoneQuery->execute([$id]);$previousPhone=$oldPhoneQuery->fetchColumn();}
    if($id) {
-    $st=$pdo->prepare("UPDATE users SET username=?,first_name=?,last_name=?,phone=? WHERE id=? AND role='teacher'");$st->execute([$username,$first,$last,$phone?:null,$id]);
+    $st=$pdo->prepare("UPDATE users SET username=?,first_name=?,last_name=? WHERE id=? AND role='teacher'");$st->execute([$username,$first,$last,$id]);
    } else { $st=$pdo->prepare("INSERT INTO users(username,password_hash,role,first_name,last_name,phone) VALUES(?,?,'teacher',?,?,?)");$st->execute([$username,password_hash($password,PASSWORD_DEFAULT),$first,$last,$phone?:null]);$id=(int)$pdo->lastInsertId(); }
-   $st=$pdo->prepare('INSERT INTO personnel_profiles(user_id,position_id,manager_user_id,personnel_code,notes,attendance_shift) VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE position_id=VALUES(position_id),manager_user_id=VALUES(manager_user_id),personnel_code=VALUES(personnel_code),notes=VALUES(notes),attendance_shift=VALUES(attendance_shift)');$st->execute([$id,$positionId?:null,$managerId?:null,$code?:null,$note?:null,$attendanceShift]);
-   $pdo->prepare('UPDATE personnel_profiles SET national_code=?,emergency_mobile=? WHERE user_id=?')->execute([$nationalCode,$emergencyPhone,$id]);
-   
-   if($previousPhone!==null && (string)$previousPhone!==$phone) $pdo->prepare('UPDATE personnel_profiles SET mobile_verified_at=NULL WHERE user_id=?')->execute([$id]);
-   $positionQuery=$pdo->prepare('SELECT title FROM personnel_positions WHERE id=? AND active=1 FOR UPDATE');
+   if(array_key_exists('phone',$_POST))personnel_profile_phone($pdo,$id,$phone?:null);
+   $profilePatch=[];
+   foreach(['position_id'=>$positionId?:null,'manager_user_id'=>$managerId?:null,'personnel_code'=>$code?:null,'notes'=>$note?:null,'attendance_shift'=>$attendanceShift,'national_code'=>$nationalCode,'emergency_mobile'=>$emergencyPhone] as $field=>$value) {
+    if(array_key_exists($field,$_POST) || (!$oldProfile && $field==='position_id') || ($field==='position_id' && $custom!==''))$profilePatch[$field]=$value;
+   }
+   personnel_profile_save($pdo,$id,$profilePatch);
+   $positionQuery=$pdo->prepare('SELECT title FROM personnel_positions WHERE id=? AND active=1 LOCK IN SHARE MODE');
    $positionQuery->execute([$positionId]);$actualTitle=(string)$positionQuery->fetchColumn();
    if($actualTitle==='') throw new RuntimeException('سمت انتخاب‌شده فعال نیست.');
-   if(!in_array($actualTitle,['دبیر','هنرآموز'],true)){
+   $workdaysProvided=array_key_exists('workdays',$_POST)||array_key_exists('workdays_present',$_POST);
+   if(!in_array($actualTitle,['دبیر','هنرآموز'],true) && !$workdaysProvided && $oldProfile && (array_key_exists('position_id',$_POST)||$custom!=='')) {
+    if(!personnel_profile_workdays($pdo,$id))throw new RuntimeException('برای پرسنل غیرتدریسی حداقل یک روز کاری انتخاب کنید.');
+   }
+   if(!in_array($actualTitle,['دبیر','هنرآموز'],true) && ($workdaysProvided || !$oldProfile)){
     if(!$workdays) throw new RuntimeException('برای پرسنل غیرتدریسی حداقل یک روز کاری انتخاب کنید.');
     $pdo->prepare('DELETE FROM personnel_workdays WHERE user_id=?')->execute([$id]);
     $ins=$pdo->prepare('INSERT INTO personnel_workdays(user_id,weekday) VALUES(?,?)');
@@ -135,7 +146,7 @@ require __DIR__.'/../includes/header.php';
 <div class="actions"><button type="submit" class="btn">تأیید بازنشانی رمز</button><a class="btn secondary" href="<?=e(url('admin/teachers.php'))?>">انصراف</a></div></form></section>
 <?php endif;?>
 <div class="grid"><div class="col-4"><section class="card"><h2><?= $edit?'ویرایش پرسنل':'افزودن پرسنل' ?></h2>
-<form method="post"><?=csrf_field()?><input type="hidden" name="action" value="save"><input type="hidden" name="id" value="<?=e($edit['id']??0)?>"><div class="form-grid">
+<form method="post"><?=csrf_field()?><input type="hidden" name="action" value="save"><input type="hidden" name="workdays_present" value="1"><input type="hidden" name="id" value="<?=e($edit['id']??0)?>"><div class="form-grid">
 <div class="field full"><label>نام</label><input name="first_name" value="<?=e($edit['first_name']??'')?>" required></div><div class="field full"><label>نام خانوادگی</label><input name="last_name" value="<?=e($edit['last_name']??'')?>" required></div><div class="field full"><label>نام کاربری</label><input name="username" value="<?=e($edit['username']??'')?>" autocomplete="off" required></div><div class="field full"><label>شماره تماس</label><input name="phone" value="<?=e($edit['phone']??'')?>"></div>
 <div class="field full"><label>سمت</label><select name="position_id"><option value="0">انتخاب سمت پیش‌فرض</option><?php foreach($positions as $pos):?><option value="<?=$pos['id']?>" <?=((int)($edit['position_id']??0)===(int)$pos['id'])?'selected':''?>><?=e($pos['title'])?></option><?php endforeach;?></select></div><div class="field full"><label>یا عنوان سمت جدید</label><input name="custom_position_title" value="<?=e($edit['custom_position_title']??'')?>" placeholder="مثلاً مسئول فناوری"></div>
 <div class="field full"><label>مسئول مستقیم</label><select name="manager_user_id"><option value="0">بدون مسئول مستقیم</option><?php foreach($staff as $person):if((int)$person['id']===(int)($edit['id']??0))continue;?><option value="<?=$person['id']?>" <?=((int)($edit['manager_user_id']??0)===(int)$person['id'])?'selected':''?>><?=e(trim($person['first_name'].' '.$person['last_name'].' — '.($person['position_title']??'بدون سمت')))?></option><?php endforeach;?></select><small>ساختار گزارش‌گیری براساس این ارتباط تعیین می‌شود.</small></div>
