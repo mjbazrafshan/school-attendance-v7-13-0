@@ -13,8 +13,8 @@ check710(transfer_report_column_allowed('national_code'),'national code reportab
 foreach(['otp_hash','password_hash','secret','api_key','session_key','auth_version','token','recovery_code','guardian_otp','auth_generation'] as $bad) check710(!transfer_report_column_allowed($bad),'secret excluded '.$bad);
 check710(transfer_csv_cell('=1+2')==="'=1+2",'formula guarded');
 check710(transfer_csv_cell('  @SUM')==="'  @SUM",'space formula guarded');
-check710(transfer_csv_cell('-3.50')==='-3.50','negative decimal allowed');
-check710(transfer_csv_cell('09123456789')==="'09123456789",'leading-zero phone kept as text');
+check710(transfer_csv_cell('-3.50','decimal')==='-3.50','trusted negative decimal allowed');
+check710(transfer_csv_cell('09123456789')==='09123456789','identifier bytes for text import');
 check710(transfer_csv_cell(null)==='','null');
 [$group,$label]=transfer_section('students');check710($group==='دانش‌آموزان' && $label==='دانش‌آموزان','section');
 [$where,$params]=transfer_scope_sql('students',['id','class_id'],0,5);

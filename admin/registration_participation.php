@@ -7,6 +7,9 @@
  * لینک CSV نیز همین صفحه است؛ بنابراین «دانلود» کنترل مجوز را دور نمی‌زند.
  * داده‌ها فقط مربوط به سال تحصیلی جاری و کلاس‌ها/دانش‌آموزان فعال‌اند.
  */
+require_once __DIR__.'/../includes/csv_export.php';
+$csv=($_GET['format']??'')==='csv';
+if ($csv) export_request_begin();
 require __DIR__.'/../includes/app.php';
 require_admin();
 require_once __DIR__.'/../includes/registration_participation.php';
@@ -18,52 +21,52 @@ $group=is_string($_GET['group']??null)?trim($_GET['group']):'';
 // ستون گروه حداکثر ۱۲۰ نویسهٔ UTF-8 است (تا ۴۸۰ بایت در utf8mb4).
 if (strlen($group)>480) $group='';
 
-// گزینه‌های هر فیلتر فقط از کلاس‌های فعال سال جاری استخراج می‌شوند.
-// هیچ پارامتر ارسالی بدون آماده‌سازی وارد SQL نمی‌شود.
-$classChoices=$pdo->query("SELECT DISTINCT c.grade_id,c.major_id,c.name AS group_name,
-    g.name AS grade_name,g.sort_order,m.title AS major_title
-    FROM school_classes c
-    JOIN academic_years ay ON ay.id=c.academic_year_id AND ay.is_current=1
-    JOIN grades g ON g.id=c.grade_id
-    JOIN majors m ON m.id=c.major_id
-    WHERE c.active=1 ORDER BY g.sort_order,m.title,c.name")->fetchAll(PDO::FETCH_ASSOC);
-$grades=[];$majors=[];$groups=[];
-foreach($classChoices as $option) {
-    $grades[(int)$option['grade_id']]=(string)$option['grade_name'];
-    $majors[(int)$option['major_id']]=(string)$option['major_title'];
-    $groups[(string)$option['group_name']]=(string)$option['group_name'];
-}
-if ($gradeId>0 && !isset($grades[$gradeId])) $gradeId=0;
-if ($majorId>0 && !isset($majors[$majorId])) $majorId=0;
-if ($group!=='' && !isset($groups[$group])) $group='';
-
-[$sql,$params]=participation_class_query($gradeId,$majorId,$group);
-$q=$pdo->prepare($sql);
-$q->execute($params);
-$rows=participation_prepare_rows($q->fetchAll(PDO::FETCH_ASSOC));
-$summary=participation_summary($rows);
-
-// اعداد در رابط فارسی‌اند؛ اعداد CSV عمداً قابل محاسبه در Excel نگه داشته می‌شوند.
-// CSV برای گزارش است و هیچ دادهٔ فردی/کد ملی یا شماره تلفن صادر نمی‌کند.
-if (($_GET['format']??'')==='csv') {
-    header('Content-Type: text/csv; charset=UTF-8');
-    header('Content-Disposition: attachment; filename="student-panel-participation-'.date('Y-m-d').'.csv"');
-    header('Cache-Control: private, no-store, max-age=0');
-    header('Pragma: no-cache');
-    header('X-Content-Type-Options: nosniff');
-    $stream=fopen('php://output','wb');
-    if ($stream===false) exit;
-    fwrite($stream,"\xEF\xBB\xBF");
-    fputcsv($stream,['رتبه','پایه / رشته / گروه','دانش‌آموز فعال','پنل فعال','فعال‌سازی توسط دانش‌آموز','بدون پنل فعال','درصد فعال‌سازی'],',','"','');
-    foreach($rows as $rank=>$r) {
-        fputcsv($stream,[
-            $rank+1,
-            participation_csv_text(school_class_label($r)),
-            $r['total_students'],$r['active_panels'],$r['self_activated'],$r['waiting_students'],
-            $r['participation_percent']??''
-        ],',','"','');
+try {
+    // گزینه‌های هر فیلتر فقط از کلاس‌های فعال سال جاری استخراج می‌شوند.
+    // هیچ پارامتر ارسالی بدون آماده‌سازی وارد SQL نمی‌شود.
+    $classChoices=$pdo->query("SELECT DISTINCT c.grade_id,c.major_id,c.name AS group_name,
+        g.name AS grade_name,g.sort_order,m.title AS major_title
+        FROM school_classes c
+        JOIN academic_years ay ON ay.id=c.academic_year_id AND ay.is_current=1
+        JOIN grades g ON g.id=c.grade_id
+        JOIN majors m ON m.id=c.major_id
+        WHERE c.active=1 ORDER BY g.sort_order,m.title,c.name")->fetchAll(PDO::FETCH_ASSOC);
+    $grades=[];$majors=[];$groups=[];
+    foreach($classChoices as $option) {
+        $grades[(int)$option['grade_id']]=(string)$option['grade_name'];
+        $majors[(int)$option['major_id']]=(string)$option['major_title'];
+        $groups[(string)$option['group_name']]=(string)$option['group_name'];
     }
-    fclose($stream);
+    if ($gradeId>0 && !isset($grades[$gradeId])) $gradeId=0;
+    if ($majorId>0 && !isset($majors[$majorId])) $majorId=0;
+    if ($group!=='' && !isset($groups[$group])) $group='';
+
+    [$sql,$params]=participation_class_query($gradeId,$majorId,$group);
+    $q=$pdo->prepare($sql);
+    $q->execute($params);
+    $rows=participation_prepare_rows($q->fetchAll(PDO::FETCH_ASSOC));
+    $summary=participation_summary($rows);
+
+    // Keep computed counts numeric and apply text protection to class labels.
+    if ($csv) {
+        $csvRows=(static function () use ($rows): Generator {
+            yield ['رتبه','پایه / رشته / گروه','دانش‌آموز فعال','پنل فعال','فعال‌سازی توسط دانش‌آموز','بدون پنل فعال','درصد فعال‌سازی'];
+            foreach ($rows as $rank=>$row) {
+                yield [
+                    $rank+1, participation_csv_text(school_class_label($row)), $row['total_students'],
+                    $row['active_panels'], $row['self_activated'], $row['waiting_students'], $row['participation_percent']??'',
+                ];
+            }
+        })();
+        header('Cache-Control: private, no-store, max-age=0');
+        header('Pragma: no-cache');
+        header('X-Content-Type-Options: nosniff');
+        csv_export_send('student-panel-participation-'.date('Y-m-d').'.csv',$csvRows);
+        exit;
+    }
+} catch (Throwable $e) {
+    if (!$csv) throw $e;
+    export_failure_response();
     exit;
 }
 

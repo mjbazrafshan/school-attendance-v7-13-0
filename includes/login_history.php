@@ -6,6 +6,8 @@
  */
 declare(strict_types=1);
 
+require_once __DIR__ . '/csv_export.php';
+
 function login_history_record(PDO $pdo, int $userId, string $role, string $method): void
 {
     if ($userId < 1 || !in_array($role, ['admin','teacher','student'], true)
@@ -61,10 +63,7 @@ function login_history_filters(array $input): array
     return ['where'=>$where?' WHERE '.implode(' AND ',$where):'','args'=>$args,'role'=>$role,'method'=>$method,'from'=>$from,'to'=>$to,'q'=>$search];
 }
 
-function login_history_csv_safe(mixed $v): string
+function login_history_csv_safe(mixed $value): string
 {
-    $s=(string)$v;
-    // Spreadsheet formula injection defense (including leading spaces or control characters).
-    if (preg_match('/^[\s\x00-\x1f]*[=+@\-]/u',$s)) return "'".$s;
-    return $s;
+    return csv_export_text($value);
 }

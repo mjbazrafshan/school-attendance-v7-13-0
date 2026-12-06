@@ -101,7 +101,7 @@ function stab_webroot_files(): array
         'includes/personnel_password_service.php',
         'includes/class_labels.php', 'includes/school_profile.php', 'includes/admin_permissions.php',
         'includes/auth_security.php', 'includes/login_captcha.php', 'includes/panel_activation.php',
-        'includes/login_history.php', 'includes/header.php', 'includes/footer.php',
+        'includes/login_history.php', 'includes/csv_export.php', 'includes/header.php', 'includes/footer.php',
         'includes/finance_visibility.php', 'includes/discipline.php', 'includes/teacher_bottom_nav.php',
         'assets/css/app.css', 'assets/js/persian-numerals.js', 'assets/js/jalali-datepicker.js',
         'assets/fonts/vazirmatn-regular.woff2', 'assets/fonts/vazirmatn-bold.woff2',

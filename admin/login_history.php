@@ -1,5 +1,8 @@
 <?php
 /** Administrative successful-login history: student, personnel and admin. */
+require_once __DIR__.'/../includes/csv_export.php';
+$csv=($_GET['export']??'')==='csv';
+if ($csv) export_request_begin();
 require __DIR__.'/../includes/app.php';
 require_real_admin(); // Sensitive IP/device metadata: never delegated to staff by ACL.
 require_once __DIR__.'/../includes/login_history.php';
@@ -12,35 +15,44 @@ $base=" FROM user_login_history h JOIN users u ON u.id=h.user_id
  LEFT JOIN students s ON s.id=sa.student_id";
 $base.=$filters['where'];
 $total=0;$rows=[];$size=50;
+$csv=$csv && $error==='';
 try {
     $count=$pdo->prepare('SELECT COUNT(*)'.$base);
     $count->execute($filters['args']);$total=(int)$count->fetchColumn();
     // Export uses exactly the same validated filters, with an explicit cap.
-    if(($_GET['export']??'')==='csv' && $error==='') {
+    if ($csv) {
         $sql='SELECT h.id,h.logged_at,h.role_snapshot,h.login_method,h.ip_address,h.user_agent,u.username,u.first_name,u.last_name,s.student_code'.$base.' ORDER BY h.logged_at DESC,h.id DESC LIMIT 10000';
         $stmt=$pdo->prepare($sql);$stmt->execute($filters['args']);
-        header('Content-Type: text/csv; charset=UTF-8');
-        header('Content-Disposition: attachment; filename="login-history-'.date('Ymd-His').'.csv"');
-        header('Cache-Control: no-store, private');
-        $out=fopen('php://output','wb');fwrite($out,"\xEF\xBB\xBF");
-        fputcsv($out,['تاریخ و ساعت شمسی','نقش','نام','نام کاربری','کد دانش‌آموزی','روش ورود','IP','مرورگر / دستگاه']);
-        while($r=$stmt->fetch(PDO::FETCH_ASSOC)) {
+        $csvRows=(static function () use ($stmt): Generator {
+            yield ['تاریخ و ساعت شمسی','نقش','نام','نام کاربری','کد دانش‌آموزی','روش ورود','IP','مرورگر / دستگاه'];
             $labels=['student'=>'دانش‌آموز','teacher'=>'پرسنل','admin'=>'مدیر'];
             $method=['password'=>'رمز عبور','student_otp'=>'پیامک'];
-            fputcsv($out,array_map('login_history_csv_safe',[
-                login_history_datetime_fa((string)$r['logged_at']),$labels[$r['role_snapshot']]??'—',
-                trim($r['first_name'].' '.$r['last_name']),$r['username'],$r['student_code']??'',
-                $method[$r['login_method']]??'—',$r['ip_address']??'', $r['user_agent']
-            ]));
-        }
-        fclose($out);exit;
+            while ($row=$stmt->fetch(PDO::FETCH_ASSOC)) {
+                yield [
+                    login_history_csv_safe(login_history_datetime_fa((string)$row['logged_at'])),
+                    login_history_csv_safe($labels[$row['role_snapshot']]??'—'),
+                    login_history_csv_safe(trim($row['first_name'].' '.$row['last_name'])),
+                    csv_export_identifier($row['username']), csv_export_identifier($row['student_code']),
+                    login_history_csv_safe($method[$row['login_method']]??'—'),
+                    csv_export_identifier($row['ip_address']), login_history_csv_safe($row['user_agent']),
+                ];
+            }
+        })();
+        header('Cache-Control: no-store, private');
+        csv_export_send('login-history-'.date('Ymd-His').'.csv',$csvRows);
+        exit;
     }
     $pages=max(1,(int)ceil($total/$size));
     $page=min($pages,max(1,(int)($_GET['page']??1)));
     $offset=($page-1)*$size;
     $sql='SELECT h.id,h.logged_at,h.role_snapshot,h.login_method,h.ip_address,h.user_agent,u.username,u.first_name,u.last_name,s.student_code'.$base.' ORDER BY h.logged_at DESC,h.id DESC LIMIT '.$size.' OFFSET '.$offset;
     $stmt=$pdo->prepare($sql);$stmt->execute($filters['args']);$rows=$stmt->fetchAll(PDO::FETCH_ASSOC);
-} catch (PDOException $ex) {
+} catch (Throwable $ex) {
+    if ($csv) {
+        export_failure_response();
+        exit;
+    }
+    if (!$ex instanceof PDOException) throw $ex;
     error_log('Login history report failed: '.get_class($ex));
     $error='امکان خواندن تاریخچه ورود وجود ندارد. اجرای SQL نسخه 7.11.4.2 را بررسی کنید.';
     $page=1;$pages=1;

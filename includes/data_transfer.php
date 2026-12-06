@@ -12,6 +12,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/csv_export.php';
+
 const TRANSFER_FORMAT = 'forsat-school-database-v1';
 const TRANSFER_MAGIC = "FORSATBK1"; // ۹ بایت شناسایی قالب؛ شامل هیچ کلید مخفی نیست.
 const TRANSFER_MAX_PLAIN_BYTES = 20 * 1024 * 1024; // محدودیت مناسب هاست اشتراکی
@@ -85,23 +87,32 @@ function transfer_section(string $table): array
     return ['سایر بخش‌ها',str_replace('_',' ',$table)];
 }
 
-/** ستون‌های رمز، کلید، OTP و شناسه نشست هرگز وارد گزارش Excel/CSV نمی‌شوند. */
+/** Exclude authentication material from selectable reports. */
 function transfer_report_column_allowed(string $column): bool
 {
+    // Match these security digests by their exact schema names. Attendance session IDs and audit checksums are reportable.
+    if (in_array(strtolower($column), ['session_digest', 'identity_digest', 'ip_digest', 'rate_key'], true)) {
+        return false;
+    }
     return preg_match('/(?:password|passwd|secret|pepper|api_key|otp|token|hash|session_key|auth_version|auth_generation|recovery_code|private_key)/i',$column)!==1;
 }
 
-/** جلوگیری از فرمول‌سازی مخرب در Excel، با حفظ شماره‌ها و کدهای ملی به‌صورت رشته. */
-function transfer_csv_cell(mixed $value): string
+/** Classify by SQL column type so numeric-looking user text stays text. */
+function transfer_report_column_types(PDO $pdo, string $table): array
 {
-    if ($value===null) return '';
-    $text=(string)$value;
-    // مقدار منفی عددی فرمول نیست؛ برای Excel عدد منفی باقی می‌ماند.
-    // شناسه‌ها و موبایل با صفر ابتدایی باید به‌صورت متن به Excel وارد شوند.
-    if (preg_match('/^0[0-9]{2,}$/D',$text)) return "'".$text;
-    if (preg_match('/^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/D',$text)) return $text;
-    if (preg_match('/^[\s\p{Z}]*[=+@\-]/u',$text) || preg_match('/^[\t\r\n]/u',$text)) return "'".$text;
-    return $text;
+    $stmt = $pdo->prepare('SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? ORDER BY ORDINAL_POSITION');
+    $stmt->execute([$table]);
+    return $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
+}
+
+/** The selected export can contain arbitrary schema columns. Make its text representation reversible. */
+function transfer_csv_cell(mixed $value, string $sqlType = ''): string
+{
+    return match ($sqlType) {
+        'tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'decimal' => csv_export_number($value),
+        default => csv_export_identifier($value),
+    };
 }
 
 /** فیلتر کلاس/سال فقط روی روابط قطعی اعمال می‌شود؛ سایر جدول‌ها بدون فیلتر می‌مانند. */
@@ -339,26 +350,53 @@ function transfer_log(PDO $pdo,string $event,string $actor,string $hash,int $tab
 /** نوشتن ZIP ساده مطابق استاندارد بدون وابستگی به افزونه ZipArchive هاست. */
 function transfer_zip_store(array $files,string $destination): void
 {
-    $out=fopen($destination,'wb');if(!$out)throw new RuntimeException('ساخت خروجی ZIP ممکن نیست.');
-    $directory=[];$offset=0;
+    $out = @fopen($destination, 'wb');
+    if ($out === false) {
+        throw new RuntimeException('Cannot open ZIP destination');
+    }
+    $directory = [];
+    $offset = 0;
     try {
-        foreach($files as $name=>$path){
-            if(!preg_match('~^[a-zA-Z0-9_./-]+$~D',$name) || str_contains($name,'..'))throw new RuntimeException('نام فایل ZIP نامعتبر است.');
-            $len=filesize($path);$crc=hexdec(hash_file('crc32b',$path));
-            if($len===false||$len>0xFFFFFFFF)throw new RuntimeException('حجم فایل خروجی بیشتر از حد ZIP است.');
-            $nameLen=strlen($name);
-            $header=pack('VvvvvvVVVvv',0x04034b50,20,0,0,0,0,$crc,$len,$len,$nameLen,0).$name;
-            fwrite($out,$header);$in=fopen($path,'rb');if(!$in)throw new RuntimeException('فایل موقت خروجی در دسترس نیست.');
-            while(!feof($in)){ $chunk=fread($in,65536);if($chunk===false)throw new RuntimeException('خواندن خروجی ناموفق بود.');fwrite($out,$chunk);}
-            fclose($in);
-            $directory[]=[$name,$crc,$len,$offset];
-            $offset+=strlen($header)+$len;
+        foreach ($files as $name => $path) {
+            if (!preg_match('~^[a-zA-Z0-9_./-]+$~D', $name) || str_contains($name, '..')) {
+                throw new RuntimeException('Invalid ZIP entry name');
+            }
+            $length = @filesize($path);
+            $checksum = @hash_file('crc32b', $path);
+            if ($length === false || $length > 0xFFFFFFFF || $checksum === false) {
+                throw new RuntimeException('Cannot inspect ZIP entry');
+            }
+            $crc = hexdec($checksum);
+            $header = pack('VvvvvvVVVvv', 0x04034b50, 20, 0, 0, 0, 0, $crc, $length, $length, strlen($name), 0) . $name;
+            export_write_bytes($out, $header);
+            $in = @fopen($path, 'rb');
+            if ($in === false) {
+                throw new RuntimeException('Cannot open ZIP entry');
+            }
+            try {
+                if (@stream_copy_to_stream($in, $out) !== $length) {
+                    throw new RuntimeException('Incomplete ZIP entry');
+                }
+            } finally {
+                fclose($in);
+            }
+            $directory[] = [$name, $crc, $length, $offset];
+            $offset += strlen($header) + $length;
         }
-        $dirOffset=$offset;
-        foreach($directory as [$name,$crc,$len,$fileOffset]){
-            $header=pack('VvvvvvvVVVvvvvvVV',0x02014b50,20,20,0,0,0,0,$crc,$len,$len,strlen($name),0,0,0,0,0,$fileOffset).$name;
-            fwrite($out,$header);$offset+=strlen($header);
+
+        $directoryOffset = $offset;
+        foreach ($directory as [$name, $crc, $length, $fileOffset]) {
+            $header = pack('VvvvvvvVVVvvvvvVV', 0x02014b50, 20, 20, 0, 0, 0, 0, $crc, $length, $length,
+                strlen($name), 0, 0, 0, 0, 0, $fileOffset) . $name;
+            export_write_bytes($out, $header);
+            $offset += strlen($header);
         }
-        fwrite($out,pack('VvvvvVVv',0x06054b50,0,0,count($directory),count($directory),$offset-$dirOffset,$dirOffset,0));
-    }finally{fclose($out);}
+        export_write_bytes($out, pack('VvvvvVVv', 0x06054b50, 0, 0, count($directory), count($directory),
+            $offset - $directoryOffset, $directoryOffset, 0));
+        if (!@fflush($out)) {
+            throw new RuntimeException('Cannot flush ZIP destination');
+        }
+    } finally {
+        fclose($out);
+    }
 }

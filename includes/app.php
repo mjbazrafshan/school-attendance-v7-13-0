@@ -64,6 +64,7 @@ try {
     // Use the same Iran local clock for SQL TIMESTAMP rendering and PHP date checks.
     $pdo->exec("SET time_zone = '+03:30'");
 } catch (Throwable $e) {
+    if (defined('APP_EXPORT_REQUEST')) throw $e;
     http_response_code(500);
     echo '<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><title>خطای اتصال</title>';
     echo '<body style="font-family:tahoma;max-width:760px;margin:50px auto;line-height:2;padding:20px">';
@@ -149,8 +150,8 @@ function csrf_field(): string
  */
 function verify_csrf(): void
 {
-    $posted = (string)($_POST['_csrf'] ?? '');
-    if ($posted === '' || !hash_equals(csrf_token(), $posted)) {
+    $posted = $_POST['_csrf'] ?? '';
+    if (!is_string($posted) || $posted === '' || !hash_equals(csrf_token(), $posted)) {
         http_response_code(419);
         exit('درخواست معتبر نیست. صفحه را تازه‌سازی کنید و دوباره تلاش کنید.');
     }

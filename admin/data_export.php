@@ -5,6 +5,8 @@
  * حفاظت: فقط مدیر اصلی؛ CSV بدون فیلدهای رمز و OTP؛ ورودی جدول/ستون whitelist است.
  * خروجی: ZIP متشکل از CSV های UTF-8 با BOM و راهنمای فارسی؛ برای Restore مناسب نیست.
  */
+require_once __DIR__.'/../includes/csv_export.php';
+export_request_begin();
 require __DIR__.'/../includes/app.php';
 $actor=require_real_admin();
 // دانلود داده‌های حساس فقط از طریق HTTPS مجاز است.
@@ -13,43 +15,52 @@ if(PHP_SAPI!=='cli' && (empty($_SERVER['HTTPS']) || $_SERVER['HTTPS']==='off')) 
     exit('خروجی و بازیابی اطلاعات فقط از طریق اتصال امن HTTPS مجاز است.');
 }
 require_once __DIR__.'/../includes/data_transfer.php';
+require_once __DIR__.'/../includes/export_temp_files.php';
+
+final class ExportSelectionException extends RuntimeException {}
+
 $pageTitle='مرکز خروجی انتخابی اطلاعات';
 $error='';
-$allTables=transfer_tables($pdo);
-$grouped=[];$tableColumns=[];
-foreach($allTables as $table) {
-    $columns=array_values(array_filter(transfer_columns($pdo,$table),'transfer_report_column_allowed'));
-    $tableColumns[$table]=$columns;
-    [$section,$title]=transfer_section($table);
-    $grouped[$section][]=[$table,$title];
-}
-$years=$pdo->query('SELECT id,name FROM academic_years ORDER BY id DESC')->fetchAll();
-$classes=$pdo->query('SELECT c.id,c.name,g.name AS grade_name,m.title AS major_title FROM school_classes c JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id ORDER BY c.id DESC')->fetchAll();
-if(is_post()) {
-    verify_csrf();
-    try {
+$post=is_post();
+if ($post) verify_csrf();
+try {
+    $allTables=transfer_tables($pdo);
+    $grouped=[];$tableColumns=[];$columnTypes=[];
+    foreach($allTables as $table) {
+        $columnTypes[$table]=transfer_report_column_types($pdo,$table);
+        $tableColumns[$table]=array_values(array_filter(array_keys($columnTypes[$table]),'transfer_report_column_allowed'));
+        [$section,$title]=transfer_section($table);
+        $grouped[$section][]=[$table,$title];
+    }
+    $years=$pdo->query('SELECT id,name FROM academic_years ORDER BY id DESC')->fetchAll();
+    $classes=$pdo->query('SELECT c.id,c.name,g.name AS grade_name,m.title AS major_title FROM school_classes c JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id ORDER BY c.id DESC')->fetchAll();
+    if ($post) {
         $chosen=$_POST['tables']??[];
-        if(!is_array($chosen) || !$chosen || count($chosen)>count($allTables))throw new RuntimeException('حداقل یک بخش برای خروجی انتخاب کن.');
-        foreach($chosen as $table)if(!is_string($table) || !in_array($table,$allTables,true))throw new RuntimeException('بخش انتخابی مجاز نیست.');
+        if(!is_array($chosen) || !$chosen || count($chosen)>count($allTables))throw new ExportSelectionException('حداقل یک بخش برای خروجی انتخاب کن.');
+        foreach($chosen as $table)if(!is_string($table) || !in_array($table,$allTables,true))throw new ExportSelectionException('بخش انتخابی مجاز نیست.');
         $chosen=array_values(array_unique($chosen));
         $selectedColumns=$_POST['columns']??[];
         $selectedIds=$_POST['record_ids']??[];
-        if(!is_array($selectedColumns) || !is_array($selectedIds))throw new RuntimeException('فیلدها یا شناسه‌های انتخابی معتبر نیستند.');
+        if(!is_array($selectedColumns) || !is_array($selectedIds))throw new ExportSelectionException('فیلدها یا شناسه‌های انتخابی معتبر نیستند.');
         $yearId=(int)($_POST['academic_year_id']??0);
         $classId=(int)($_POST['class_id']??0);
-        if($yearId>0 && !in_array($yearId,array_map('intval',array_column($years,'id')),true))throw new RuntimeException('سال انتخابی وجود ندارد.');
-        if($classId>0 && !in_array($classId,array_map('intval',array_column($classes,'id')),true))throw new RuntimeException('کلاس انتخابی وجود ندارد.');
+        if($yearId>0 && !in_array($yearId,array_map('intval',array_column($years,'id')),true))throw new ExportSelectionException('سال انتخابی وجود ندارد.');
+        if($classId>0 && !in_array($classId,array_map('intval',array_column($classes,'id')),true))throw new ExportSelectionException('کلاس انتخابی وجود ندارد.');
         // تاریخ میلادی مطابق input type=date است؛ سامانه تاریخ را تنها برای ستون‌های date واقعی فیلتر می‌کند.
         $dateFrom=post_string('date_from',10);$dateTo=post_string('date_to',10);
-        if(($dateFrom!==''&&!valid_date($dateFrom)) || ($dateTo!==''&&!valid_date($dateTo)) || ($dateFrom!==''&&$dateTo!==''&&$dateFrom>$dateTo))throw new RuntimeException('بازه تاریخ معتبر نیست.');
+        if(($dateFrom!==''&&!valid_date($dateFrom)) || ($dateTo!==''&&!valid_date($dateTo)) || ($dateFrom!==''&&$dateTo!==''&&$dateFrom>$dateTo))throw new ExportSelectionException('بازه تاریخ معتبر نیست.');
         $files=[];$totalRows=0;
+        $temporary=null;
+        $previous=ignore_user_abort(true);
         try {
+            $temporary=new ExportTempFiles(sys_get_temp_dir(),[dirname(__DIR__),$_SERVER['DOCUMENT_ROOT']??'']);
             foreach($chosen as $table) {
                 $requested=$selectedColumns[$table]??null;
-                if(!is_array($requested) || !$requested)throw new RuntimeException('حداقل یک ستون برای بخش '.$table.' انتخاب کن.');
+                if(!is_array($requested) || !$requested)throw new ExportSelectionException('حداقل یک ستون برای بخش '.$table.' انتخاب کن.');
+                foreach($requested as $c)if(!is_string($c) || !in_array($c,$tableColumns[$table],true))throw new ExportSelectionException('ستون مجاز نیست: '.$table);
                 $cols=array_values(array_unique($requested));
-                foreach($cols as $c)if(!is_string($c) || !in_array($c,$tableColumns[$table],true))throw new RuntimeException('ستون مجاز نیست: '.$table);
-                $actualColumns=transfer_columns($pdo,$table);
+                $types=$columnTypes[$table];
+                $actualColumns=array_keys($types);
                 [$scope,$params]=transfer_scope_sql($table,$actualColumns,$yearId,$classId);
                 $whereExtra=[];
                 $dateColumns=array_values(array_intersect(['session_date','attendance_date','incident_date','event_date','record_date','date','created_at','occurred_at','happened_at'], $actualColumns));
@@ -60,51 +71,80 @@ if(is_post()) {
                 }
                 // فیلتر انتخاب رکوردهای دقیق (برای هر جدول مستقل، حداکثر صد شناسه).
                 $idEntry=$selectedIds[$table]??'';
-                if(!is_string($idEntry) || strlen($idEntry)>800)throw new RuntimeException('فهرست شناسه‌ها نامعتبر است.');
+                if(!is_string($idEntry) || strlen($idEntry)>800)throw new ExportSelectionException('فهرست شناسه‌ها نامعتبر است.');
                 $idEntry=trim(str_replace('،',',',normalize_digits($idEntry)));
                 if($idEntry!=='' && in_array('id',$actualColumns,true)) {
                     $ids=array_values(array_unique(array_filter(array_map('trim',explode(',',$idEntry)),static fn($x)=>$x!=='')));
-                    if(!$ids || count($ids)>100)throw new RuntimeException('در هر بخش حداکثر ۱۰۰ شناسه مجاز است.');
-                    foreach($ids as $recordId)if(!ctype_digit($recordId) || (int)$recordId<1)throw new RuntimeException('شناسه عددی نامعتبر است: '.$table);
+                    if(!$ids || count($ids)>100)throw new ExportSelectionException('در هر بخش حداکثر ۱۰۰ شناسه مجاز است.');
+                    foreach($ids as $recordId)if(!ctype_digit($recordId) || (int)$recordId<1)throw new ExportSelectionException('شناسه عددی نامعتبر است: '.$table);
                     $whereExtra[]='t.id IN ('.implode(',',array_fill(0,count($ids),'?')).')';
                     foreach($ids as $recordId)$params[]=(int)$recordId;
-                }elseif($idEntry!=='' && !in_array('id',$actualColumns,true))throw new RuntimeException('این جدول شناسه id ندارد: '.$table);
+                }elseif($idEntry!=='' && !in_array('id',$actualColumns,true))throw new ExportSelectionException('این جدول شناسه id ندارد: '.$table);
                 if($whereExtra)$scope.=(str_contains($scope,' WHERE ')?' AND ':' WHERE ').implode(' AND ',$whereExtra);
                 $select=implode(',',array_map(static fn($c)=>'t.'.transfer_identifier($c),$cols));
                 $q=$pdo->prepare('SELECT '.$select.' FROM '.transfer_identifier($table).' t '.$scope);
                 $q->execute($params);
-                $temp=tempnam(sys_get_temp_dir(),'sch_csv_');
-                if($temp===false)throw new RuntimeException('فضای موقت برای خروجی موجود نیست.');
+                $temp=$temporary->create();
                 $files[$table.'.csv']=$temp;
-                $f=fopen($temp,'wb');if(!$f)throw new RuntimeException('ایجاد CSV ممکن نیست.');
-                fwrite($f,"\xEF\xBB\xBF");fputcsv($f,$cols);
-                while($row=$q->fetch(PDO::FETCH_NUM)) {
-                    fputcsv($f,array_map('transfer_csv_cell',$row));$totalRows++;
-                    if($totalRows>150000 || ftell($f)>12*1024*1024)throw new RuntimeException('حجم خروجی مرورگری بیش از حد مجاز است؛ بخش‌ها را جداگانه خروجی بگیر.');
+                $out=@fopen($temp,'wb');
+                if ($out===false) throw new RuntimeException('Cannot open export CSV');
+                try {
+                    $rows=(static function () use ($cols,$types,$q,$out,&$totalRows): Generator {
+                        yield $cols;
+                        while ($row=$q->fetch(PDO::FETCH_NUM)) {
+                            foreach ($cols as $index=>$column) {
+                                $row[$index]=transfer_csv_cell($row[$index],$types[$column]);
+                            }
+                            yield $row;
+                            $totalRows++;
+                            $size=ftell($out);
+                            if ($size===false) throw new RuntimeException('Cannot measure export CSV');
+                            if ($totalRows>150000 || $size>12*1024*1024) {
+                                throw new ExportSelectionException('حجم خروجی مرورگری بیش از حد مجاز است؛ بخش‌ها را جداگانه خروجی بگیر.');
+                            }
+                        }
+                    })();
+                    csv_export_write($out,$rows);
+                    if (!@fflush($out)) throw new RuntimeException('Cannot flush export CSV');
+                } finally {
+                    fclose($out);
                 }
-                fclose($f);
             }
             $readme="خروجی انتخابی سامانه ـ نسخه ".APP_VERSION."\n".
                 "تاریخ: ".date('Y-m-d H:i:s')."\n".
                 "این فایل‌ها صرفاً CSV قابل بازشدن در Excel هستند و برای بازیابی دیتابیس قابل استفاده نیستند.\n".
                 "موارد محرمانه مانند رمز عبور، OTP و توکن از CSV حذف شده‌اند.\n".
                 "در صورت انتخاب فیلتر کلاس/سال، فیلتر فقط بر جدول‌هایی که رابطه مشخص دارند اعمال شده است.\n".
-                "فیلدهای جدول با نام اصلی دیتابیس آمده‌اند تا ارتباط بین فایل‌ها از طریق شناسه‌ها حفظ شود.\n";
-            $rtemp=tempnam(sys_get_temp_dir(),'sch_info_');if($rtemp===false)throw new RuntimeException('ساخت راهنمای خروجی ناموفق بود.');
-            file_put_contents($rtemp,$readme);$files['README_FA.txt']=$rtemp;
-            $archive=tempnam(sys_get_temp_dir(),'sch_zip_');if($archive===false)throw new RuntimeException('ساخت ZIP ناموفق بود.');
+                "فیلدهای جدول با نام اصلی دیتابیس آمده‌اند تا ارتباط بین فایل‌ها از طریق شناسه‌ها حفظ شود.\n".
+                "برای حفظ صفرهای ابتدایی، فایل UTF-8 را با جداکنندهٔ کاما وارد کنید و نوع ستون‌های شناسه را Text (متن) بگذارید.\n".
+                "برای بازیابی مقدار اصلی از CSV خام، از هر سلول متنی که با آپاستروف آغاز می‌شود دقیقاً یک آپاستروف نخست حذف کنید.\n";
+            $rtemp=$temporary->create();
+            if (@file_put_contents($rtemp,$readme)!==strlen($readme)) {
+                throw new RuntimeException('Cannot write export readme');
+            }
+            $files['README_FA.txt']=$rtemp;
+            $archive=$temporary->create();
             transfer_zip_store($files,$archive);
-            transfer_log($pdo,'export',(string)$actor['username'],hash_file('sha256',$archive),count($chosen),$totalRows,'Selected CSV export');
+            $hash=@hash_file('sha256',$archive);
+            $length=@filesize($archive);
+            if ($hash===false || $length===false) throw new RuntimeException('Cannot inspect ZIP export');
+            transfer_log($pdo,'export',(string)$actor['username'],$hash,count($chosen),$totalRows,'Selected CSV export');
             header('Content-Type: application/zip');
             header('Content-Disposition: attachment; filename="school-export-'.date('Ymd-His').'.zip"');
-            header('Content-Length: '.filesize($archive));
+            header('Content-Length: '.$length);
             header('Cache-Control: no-store, private');
-            readfile($archive);unlink($archive);exit;
+            export_stream_zip($archive,$length);
         } finally {
-            foreach($files as $path)if(is_file($path))unlink($path);
-            if(isset($archive) && is_string($archive) && is_file($archive))@unlink($archive);
+            $temporary?->cleanup();
+            ignore_user_abort((bool)$previous);
         }
-    }catch(Throwable $e){error_log('Export failure: '.get_class($e));$error=$e instanceof RuntimeException?$e->getMessage():'ساخت خروجی انجام نشد. وضعیت دیتابیس و دسترسی فایل موقت را بررسی کن.';}
+        exit;
+    }
+} catch (ExportSelectionException $e) {
+    $error=$e->getMessage();
+} catch (Throwable $e) {
+    export_failure_response();
+    exit;
 }
 require __DIR__.'/../includes/header.php';
 ?>

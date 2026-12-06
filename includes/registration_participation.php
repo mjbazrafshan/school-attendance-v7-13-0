@@ -16,6 +16,8 @@
  */
 declare(strict_types=1);
 
+require_once __DIR__ . '/csv_export.php';
+
 /** فقط شناسهٔ عددی مثبت برای فیلترهای انتخابی قبول می‌شود. */
 function participation_filter_id(mixed $value): int
 {
@@ -109,5 +111,5 @@ function participation_summary(array $rows): array
 /** جلوگیری از اجرای فرمول مخرب در Excel هنگام بازکردن خروجی CSV. */
 function participation_csv_text(string $value): string
 {
-    return preg_match('/^[\x00-\x20]*[=+\-@]/u',$value)===1 ? "'".$value : $value;
+    return csv_export_text($value);
 }

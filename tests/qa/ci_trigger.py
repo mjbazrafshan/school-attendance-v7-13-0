@@ -15,20 +15,27 @@ def main():
         )
     }
 
-    base = "fix/personnel-integrity-a3"
-    work = "chore/qa-infrastructure-a4"
+    prior = "fix/personnel-integrity-a3"
+    base = "chore/qa-infrastructure-a4"
+    work = "fix/security-export-a5"
     scenarios = [
-        ("push", work, True, "first push to the QA working branch"),
+        ("push", work, True, "first push to the export working branch"),
         ("push", base, True, "push to the approved base branch"),
+        ("push", prior, True, "push to the prior approved branch"),
         ("push", "main", False, "push to main"),
         ("push", "chore/unapproved", False, "push to an unapproved branch"),
         ("pull_request", base, True, "PR targeting the approved base"),
-        ("pull_request", work, False, "PR targeting the QA working branch"),
+        ("pull_request", work, False, "PR targeting the export working branch"),
+        ("pull_request", prior, False, "PR targeting the former base"),
         ("pull_request", "main", False, "PR targeting main"),
+        ("pull_request", "chore/unapproved", False, "PR targeting an unapproved branch"),
     ]
     for event, ref, expected, description in scenarios:
         if (ref in branches.get(event, set())) != expected:
             raise SystemExit(f"FAIL: {description}")
+    approved = {"push": {prior, base, work}, "pull_request": {base}}
+    if branches != approved:
+        raise SystemExit("FAIL: unexpected branch allowlist entries")
     if not re.search(r"^  workflow_dispatch:\s*$", events, re.MULTILINE):
         raise SystemExit("FAIL: manual dispatch")
     if "pull_request_target:" in events:
@@ -37,7 +44,7 @@ def main():
     group = next(line for line in workflow.splitlines() if line.startswith("  group: qa-"))
     if not all(token in group for token in ("github.event_name", "github.ref", "github.run_id")):
         raise SystemExit("FAIL: concurrency must distinguish event, ref, and manual run")
-    print("PASS: seven branch/event cases, manual dispatch, and concurrency key")
+    print("PASS: ten branch/event cases, manual dispatch, and concurrency key")
 
 
 if __name__ == "__main__":

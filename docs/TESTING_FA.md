@@ -12,7 +12,7 @@ php tools/test_runner.php lint
 php tools/test_runner.php runner-self-test
 ```
 
-`quick` شامل ۳۱ آزمون مستقل، lint فایل‌های PHP و خودآزمایی runner است. فایل جدید PHP ثبت‌شده یا ignore نشده نیز در lint بررسی می‌شود. `config/config.php` از ورودی lint خارج است. انتخاب پیش‌فرض `quick` است.
+`quick` شامل ۳۲ آزمون مستقل از جمله `sec002_export_unit`، lint فایل‌های PHP و خودآزمایی runner است. فایل جدید PHP ثبت‌شده یا ignore نشده نیز در lint بررسی می‌شود. `config/config.php` از ورودی lint خارج است. انتخاب پیش‌فرض `quick` است.
 
 ## آزمون یکپارچه با MariaDB دورریختنی
 
@@ -29,7 +29,7 @@ QA_PHP_BIN=php8.4 ./tools/qa_disposable.sh full --json=/tmp/school-full-84.json
 
 `QA_PHP_BIN` نام یا مسیر یک فایل اجرایی است. پیش‌فرض `php` است. Runner و فرایندهای داخلی همان باینری را به‌کار می‌برند. با `--json=-` گزارش JSON به stdout و خلاصه به stderr می‌رود. مسیر والد فایل گزارش باید موجود و قابل‌نوشتن باشد. `--verbose` خروجی خام فرایندهای آزمون را فقط برای اشکال‌زدایی محلی نمایش می‌دهد.
 
-`integration` چهار کار STAB، SEC، SEC-R1 و DATA را اجرا می‌کند. اجرای کامل STAB سه smoke را هم در webroot مصنوعی اجرا می‌کند. `staging-smoke` فقط سه smoke را با دیتابیس تازه برای هر آزمون اجرا می‌کند. `full` مجموعه‌های `quick` و `integration` را یک بار اجرا می‌کند. اجرای مستقیم فایل‌های قدیمی همچنان از رابط قبلی آن‌ها استفاده می‌کند. برای خودکارسازی از launcher استفاده کنید تا هیچ smoke به تنظیمات نصب محلی دسترسی پیدا نکند.
+`integration` پنج کار STAB-001، SEC-001، SEC-001-R1، DATA-001 و `sec002_export_http` را اجرا می‌کند. اجرای کامل STAB سه smoke را هم در webroot مصنوعی اجرا می‌کند. آزمون SEC-002 در یک webroot با فهرست مجاز، ZIP و CSV دانلودشده را تجزیه می‌کند و مجوزها، پاک‌سازی فایل‌ها، سقف خروجی و ممیزی را می‌سنجد. `staging-smoke` فقط سه smoke را با دیتابیس تازه برای هر آزمون اجرا می‌کند. `full` مجموعه‌های `quick` و `integration` را یک بار اجرا می‌کند. اجرای مستقیم فایل‌های قدیمی همچنان از رابط قبلی آن‌ها استفاده می‌کند. برای خودکارسازی از launcher استفاده کنید تا هیچ smoke به تنظیمات نصب محلی دسترسی پیدا نکند.
 
 ## خواندن نتیجه
 
@@ -63,4 +63,4 @@ QA_PHP_BIN=php8.4 ./tests/qa/r1.sh
 
 آزمون هدفمند Bash به Docker محلی و `rg` نیاز دارد و سرویس مصنوعی خودش را ایجاد و جمع می‌کند. گزینه‌های `cleanup` و `timeout` زیرمجموعهٔ رگرسیون را اجرا می‌کنند.
 
-push فقط روی شاخه‌های صریحاً مصوب در `on.push.branches` اجرا می‌شود. این فهرست اکنون `fix/personnel-integrity-a3` و `chore/qa-infrastructure-a4` را دارد. هنگام تصویب شاخهٔ توسعهٔ بعدی، سیاست PR و push را با مورد مناسب در `tests/qa/ci_trigger.py` بازبینی کنید. workflow هم push و هم PR به شاخهٔ پایه را برای بازبینی دو revision متفاوت نگه می‌دارد. [گزارش QA-001-R1](codex/QA-001-R1.md)
+push فقط روی شاخه‌های صریحاً مصوب در `on.push.branches` اجرا می‌شود. این فهرست شامل `fix/personnel-integrity-a3`، `chore/qa-infrastructure-a4` و `fix/security-export-a5` است. در مرحلهٔ SEC-002 مقصد مصوب PR برابر `chore/qa-infrastructure-a4` است. هنگام تصویب شاخهٔ توسعهٔ بعدی، سیاست PR و push را با مورد مناسب در `tests/qa/ci_trigger.py` بازبینی کنید. workflow هم push و هم PR به شاخهٔ پایه را برای بازبینی دو revision متفاوت نگه می‌دارد. [گزارش QA-001-R1](codex/QA-001-R1.md) · [گزارش SEC-002](codex/SEC-002.md)
