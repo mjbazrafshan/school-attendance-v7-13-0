@@ -12,7 +12,7 @@ php tools/test_runner.php lint
 php tools/test_runner.php runner-self-test
 ```
 
-`quick` شامل ۳۲ آزمون مستقل از جمله `sec002_export_unit`، lint فایل‌های PHP و خودآزمایی runner است. فایل جدید PHP ثبت‌شده یا ignore نشده نیز در lint بررسی می‌شود. `config/config.php` از ورودی lint خارج است. انتخاب پیش‌فرض `quick` است.
+`quick` شامل ۳۲ آزمون مستقل از جمله `sec002_export_unit`، lint فایل‌های PHP، خودآزمایی runner و رگرسیون Python بسته‌ساز است. فایل جدید PHP ثبت‌شده یا ignore نشده نیز در lint بررسی می‌شود. `config/config.php` از ورودی lint خارج است. انتخاب پیش‌فرض `quick` است.
 
 ## آزمون یکپارچه با MariaDB دورریختنی
 
@@ -63,4 +63,15 @@ QA_PHP_BIN=php8.4 ./tests/qa/r1.sh
 
 آزمون هدفمند Bash به Docker محلی و `rg` نیاز دارد و سرویس مصنوعی خودش را ایجاد و جمع می‌کند. گزینه‌های `cleanup` و `timeout` زیرمجموعهٔ رگرسیون را اجرا می‌کنند.
 
-push فقط روی شاخه‌های صریحاً مصوب در `on.push.branches` اجرا می‌شود. این فهرست شامل `fix/personnel-integrity-a3`، `chore/qa-infrastructure-a4` و `fix/security-export-a5` است. در مرحلهٔ SEC-002 مقصد مصوب PR برابر `chore/qa-infrastructure-a4` است. هنگام تصویب شاخهٔ توسعهٔ بعدی، سیاست PR و push را با مورد مناسب در `tests/qa/ci_trigger.py` بازبینی کنید. workflow هم push و هم PR به شاخهٔ پایه را برای بازبینی دو revision متفاوت نگه می‌دارد. [گزارش QA-001-R1](codex/QA-001-R1.md) · [گزارش SEC-002](codex/SEC-002.md)
+push فقط روی شاخه‌های صریحاً مصوب در `on.push.branches` اجرا می‌شود. این فهرست شامل `fix/personnel-integrity-a3`، `chore/qa-infrastructure-a4`، `fix/security-export-a5` و `feat/release-builder-a6` است. مقصدهای مصوب PR برابر `chore/qa-infrastructure-a4` و `fix/security-export-a5` هستند. هنگام تصویب شاخهٔ توسعهٔ بعدی، سیاست PR و push را با مورد مناسب در `tests/qa/ci_trigger.py` بازبینی کنید. workflow هم push و هم PR به شاخهٔ پایه را برای بازبینی دو revision متفاوت نگه می‌دارد. [گزارش QA-001-R1](codex/QA-001-R1.md) · [گزارش SEC-002](codex/SEC-002.md)
+
+
+## رگرسیون بسته‌سازی REL-001
+
+آزمون `release-builder` در `quick` و `full` از Git و Python 3.10+ استفاده می‌کند و مخزن و ZIPهای مصنوعی را در مسیر موقت می‌سازد. `quick` اکنون ۳۵ کار و `full` چهل کار دارد. برای rehearsal جداگانه از ZIPهای نامزد تأییدشده استفاده کنید.
+
+```bash
+QA_PHP_BIN=php8.4 ./tests/qa/release_rehearsal.sh FULL.zip UPDATE.zip SOURCE_SHA CANDIDATE_TREE_SHA
+```
+
+این فرمان محیط MariaDB دورریختنی را از launcher موجود می‌گیرد و آزمایش را روی بایت‌های استخراج‌شدهٔ بسته اجرا می‌کند. [راهنمای ساخت](RELEASE_ENGINEERING_FA.md)

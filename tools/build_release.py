@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""Build and validate deterministic, revision-pinned school attendance test packages."""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import posixpath
+import re
+import stat
+import subprocess
+import sys
+import zipfile
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+LABEL = "TEST BUILD — NOT APPROVED FOR PRODUCTION"
+FORMAT = 1
+OLD_BASE = "524a0140025bd92a76c64ba34651e46f20bbbdb0"
+SCHEMA = "database/schema.sql"
+SCHEMA_HASH = "d43ec2312caee5cfaee70a6e13c098b4c0a7dad95537e5a85efc5a259effa9f3"
+OLD_SCHEMA_HASH = "7b68fdff282d6cf3fb1789614eb5216d487f635e37287c4bebc1187d9780fbc2"
+STAMP = (1980, 1, 1, 0, 0, 0)
+MODE = stat.S_IFREG | 0o644
+LIMIT = 16 * 1024 * 1024
+TOTAL_LIMIT = 128 * 1024 * 1024
+PROTECTIONS = {".htaccess", "includes/.htaccess", "config/.htaccess", "database/.htaccess", "docs/.htaccess"}
+INSTALL = {"create_admin.php", "includes/initial_admin.php", "config/config.example.php", SCHEMA, "docs/INSTALL_FA.md"}
+UPGRADE_GUIDE = "docs/UPGRADE_FA.md"
+DEVELOPMENT_ROOTS = {".github", "deploy", "tests", "tools"}
+PRIVATE_ROOTS = {".git", "backups", "config", "dumps", "logs", "uploads"}
+PRIVATE_NAME = re.compile(
+    r"\.env(?:\..*)?|config\.php|(?:credentials?|secrets?)(?:\..*)?|"
+    r".*\.(?:bak|dump|key|log|p12|pem|pfx|sql|sqlite3?|zip)(?:\.gz)?",
+    re.I,
+)
+REQUIRED = {
+    "index.php", "login.php", "logout.php", "otp_login.php", "register.php", "staff_register.php",
+    "includes/app.php", "includes/version.php", "includes/header.php", "includes/footer.php",
+    "admin/teachers.php", "admin/personnel_attendance.php", "admin/finance_reports.php",
+    "student/index.php", "teacher/index.php", "assets/css/app.css", "assets/js/registration.js",
+    "assets/js/jalali-datepicker.js", "assets/js/persian-numerals.js",
+    "assets/fonts/Vazirmatn-Light.woff2", "assets/fonts/Vazirmatn-Medium.woff2",
+    "assets/fonts/vazirmatn-regular.woff2", "assets/fonts/vazirmatn-bold.woff2",
+    "templates/students.csv", "templates/teachers.csv", "templates/personnel_comprehensive_v7_6.xlsx",
+}
+TEMPLATE_HEADERS = {
+    "templates/students.csv": "student_code,first_name,last_name,national_code,class_code",
+    "templates/teachers.csv": "username,password,first_name,last_name,phone",
+    "templates/personnel_comprehensive_v7_6.xlsx": (
+        "username,password,first_name,last_name,phone,position_title,manager_username,personnel_code,"
+        "notes,attendance_shift,workdays,active"
+    ),
+}
+REVIEWED_INPUTS = {
+    "config/config.example.php": "ff0b6d02db3b9a0b79074b18d6aef14f1a4c0933257cbd45abc399e578ba9d08",
+    "templates/personnel_comprehensive_v7_6.xlsx": "adae554951c6df01c10d017f56941de9b31f1179ef1d6a303630a70f54c53c17",
+    "templates/students.csv": "4a69c54f291dfdd5a0e01a5f15609227faa8024c2852713d3bb1a6952769d23b",
+    "templates/teachers.csv": "8726be6dd922381b5bc63550b3b748432e17707993f94adcf657ba6bf8d89188",
+}
+
+
+class ReleaseError(ValueError):
+    pass
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def json_bytes(value) -> bytes:
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
+
+
+def git(*args: str) -> bytes:
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), *args],
+        env=dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1"),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    if result.returncode:
+        raise ReleaseError(f"Git could not complete {args[0]} for the requested revision")
+    return result.stdout
+
+
+def revision(value: str, kind: str) -> str:
+    if not re.fullmatch(r"[a-f0-9]{40}", value) or git("cat-file", "-t", value).strip() != kind.encode():
+        raise ReleaseError(f"Provide an existing full Git {kind} SHA")
+    return value
+
+
+def check_path(path: str) -> None:
+    parts = path.split("/")
+    if not re.fullmatch(r"[A-Za-z0-9._/-]+", path) or any(
+        p in {"", ".", ".."} or p.endswith(".") or re.fullmatch(
+            r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", p, re.I
+        ) for p in parts
+    ):
+        raise ReleaseError(f"Unsafe package path {path!r}")
+
+
+def check_paths(paths) -> None:
+    files = set()
+    parts_seen: dict[str, str] = {}
+    dirs = set()
+    for path in paths:
+        check_path(path)
+        key = path.lower()
+        if key in files or key in dirs:
+            raise ReleaseError(f"Duplicate or colliding path {path!r}")
+        files.add(key)
+        parts = path.split("/")
+        for depth in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:depth])
+            folded = prefix.lower()
+            if parts_seen.setdefault(folded, prefix) != prefix:
+                raise ReleaseError(f"Case-insensitive path collision {path!r}")
+            if depth != len(parts):
+                if folded in files:
+                    raise ReleaseError(f"File used as a directory {path!r}")
+                dirs.add(folded)
+
+
+@dataclass
+class Source:
+    tree: str
+
+    def __post_init__(self):
+        self.entries = {}
+        for record in git("ls-tree", "-r", "-z", "--full-tree", self.tree).split(b"\0"):
+            if not record:
+                continue
+            fields, name = record.split(b"\t", 1)
+            mode, kind, oid = fields.decode("ascii").split()
+            path = name.decode("utf-8")
+            self.entries[path] = (mode, kind, oid)
+        self.bytes = {}
+
+    def read(self, path: str) -> bytes:
+        if path not in self.entries:
+            raise ReleaseError(f"Missing required file {path!r}")
+        mode, kind, oid = self.entries[path]
+        if mode not in {"100644", "100755"} or kind != "blob":
+            raise ReleaseError(f"Non-regular source file {path!r}")
+        if oid not in self.bytes:
+            self.bytes[oid] = git("cat-file", "blob", oid)
+        data = self.bytes[oid]
+        if not data or len(data) > LIMIT:
+            raise ReleaseError(f"Invalid source file size {path!r}")
+        return data
+
+
+def zip_bytes(files: dict[str, bytes], *, ooxml=False) -> bytes:
+    check_paths(path for path in files if not (ooxml and path == "[Content_Types].xml"))
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", allowZip64=False) as archive:
+        for path, data in sorted(files.items()):
+            info = zipfile.ZipInfo(path, date_time=STAMP)
+            info.create_system = 3
+            info.external_attr = MODE << 16
+            archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    return output.getvalue()
+
+
+def empty_workbook(header: str) -> bytes:
+    sheet = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    package = "http://schemas.openxmlformats.org/package/2006"
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    cells = "".join(
+        f'<c r="{chr(65+i)}1" t="inlineStr"><is><t>{name}</t></is></c>'
+        for i, name in enumerate(header.split(","))
+    )
+    parts = {
+        "[Content_Types].xml": (
+            f'<Types xmlns="{package}/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            '</Types>'
+        ),
+        "_rels/.rels": (
+            f'<Relationships xmlns="{package}/relationships"><Relationship Id="rId1" Type="{office}/officeDocument" '
+            'Target="xl/workbook.xml"/></Relationships>'
+        ),
+        "xl/workbook.xml": (
+            f'<workbook xmlns="{sheet}" xmlns:r="{office}"><sheets><sheet name="Personnel" sheetId="1" '
+            'r:id="rId1"/></sheets></workbook>'
+        ),
+        "xl/_rels/workbook.xml.rels": (
+            f'<Relationships xmlns="{package}/relationships"><Relationship Id="rId1" Type="{office}/worksheet" '
+            'Target="worksheets/sheet1.xml"/></Relationships>'
+        ),
+        "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{sheet}"><sheetData><row r="1">{cells}</row></sheetData></worksheet>',
+    }
+    # The OOXML standard requires the literal bracketed content-types member.
+    return zip_bytes({path: value.encode() for path, value in parts.items()}, ooxml=True)
+
+
+def payload_file(source: Source, path: str) -> bytes:
+    data = source.read(path)
+    if path in REVIEWED_INPUTS and sha(data) != REVIEWED_INPUTS[path]:
+        raise ReleaseError(f"Input {path!r} changed since review; verify and update the package policy")
+    if path in TEMPLATE_HEADERS:
+        header = TEMPLATE_HEADERS[path]
+        if path.endswith(".xlsx"):
+            return empty_workbook(header)
+        return b"\xef\xbb\xbf" + (header + "\r\n").encode()
+    if path.endswith(".woff2"):
+        if not data.startswith(b"wOF2"):
+            raise ReleaseError(f"Invalid WOFF2 font {path!r}")
+    elif re.search(
+        rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|mysql://\S+:\S+@|"
+        rb"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|sk_live_[A-Za-z0-9]{12,})\b|"
+        rb"(?m:^-- (?:MariaDB|MySQL) dump)",
+        data,
+    ):
+        raise ReleaseError(f"Prohibited secret or dump signature in {path!r}")
+    return data
+
+
+def classify_path(path: str, declared: set[str]) -> str:
+    if path in PROTECTIONS:
+        return "web protection"
+    if path in INSTALL:
+        return "installation"
+    if path == UPGRADE_GUIDE or re.fullmatch(r"database/(?:upgrade|verify)_[^/]+\.sql", path):
+        return "upgrade"
+
+    parts = path.lower().split("/")
+    if any(part in PRIVATE_ROOTS or PRIVATE_NAME.fullmatch(part) for part in parts):
+        return "prohibited"
+    if parts[0] == "docs" or re.fullmatch(r"(?:README|CHANGELOG|DEPLOY).*\.md", path):
+        return "documentation"
+    if parts[0] in DEVELOPMENT_ROOTS or path in {".gitignore", "AGENTS.md"} or re.fullmatch(
+        r"MANIFEST_V[0-9_]+_SHA256\.txt", path,
+    ):
+        return "development"
+    if path in declared:
+        return "runtime"
+    # Every remaining path, including any depth or extension under runtime roots, needs review.
+    raise ReleaseError(f"Unclassified runtime or source path {path!r}; review the package policy")
+
+
+def runtime(source: Source, *, historical=False) -> dict[str, bytes]:
+    allowlist = (ROOT / "tools/release/runtime-files.txt").read_text().splitlines()
+    check_paths(allowlist)
+    declared = set(allowlist)
+    for path in allowlist:
+        category = classify_path(path, declared)
+        if category != "runtime":
+            raise ReleaseError(f"Runtime allowlist cannot include {category} path {path!r}")
+    runtime_paths = [
+        path for path in sorted(source.entries) if classify_path(path, declared) == "runtime"
+    ]
+    missing = REQUIRED - source.entries.keys()
+    if missing:
+        raise ReleaseError(f"Missing required runtime file {sorted(missing)[0]!r}")
+    files = {path: payload_file(source, path) for path in runtime_paths}
+    if not historical:
+        check_dependencies(files)
+    return files
+
+
+def check_dependencies(files: dict[str, bytes]) -> None:
+    pattern = rb"\b(?:require|include)(?:_once)?\s*\(?\s*(__DIR__|dirname\(__DIR__\))\s*\.\s*['\"](/[^'\"\n]+\.php)['\"]"
+    for path, data in files.items():
+        if not path.endswith(".php"):
+            continue
+        for match in re.finditer(pattern, data):
+            parent = PurePosixPath(path).parent
+            if match[1] != b"__DIR__":
+                parent = parent.parent
+            dependency = posixpath.normpath(f"{parent}{match[2].decode()}")
+            if dependency != "config/config.php" and dependency not in files:
+                raise ReleaseError(f"Missing PHP dependency {dependency!r} referenced by {path!r}")
+
+
+def app_version(source: Source, expected: str) -> str:
+    versions = re.findall(rb"(?m)^\s*const APP_VERSION\s*=\s*['\"]([0-9.]+)['\"]\s*;", source.read("includes/version.php"))
+    if versions != [expected.encode()]:
+        raise ReleaseError("Source APP_VERSION does not match the explicitly expected version")
+    return expected
+
+
+def migration_policy(source: Source, base: Source, base_commit: str) -> str:
+    def migrations(item):
+        return {p: entry for p, entry in item.entries.items() if p.startswith("database/") and p.endswith(".sql") and p != SCHEMA}
+    if migrations(source) != migrations(base):
+        raise ReleaseError("Changed migration inventory requires explicit owner review")
+    # Keep every accepted upgrade file outside the UPDATE, even for the verified historical source.
+    new_hash, old_hash = sha(source.read(SCHEMA)), sha(base.read(SCHEMA))
+    if new_hash == old_hash:
+        return "unchanged-schema"
+    if base_commit == OLD_BASE and old_hash == OLD_SCHEMA_HASH and new_hash == SCHEMA_HASH:
+        return "historical-base-with-completed-7.11.4.4-migrations"
+    raise ReleaseError("Changed schema requires explicit owner review")
+
+
+def package(args) -> tuple[dict, dict[str, bytes]]:
+    commit = revision(args.source, "commit")
+    tree = args.candidate_tree
+    if tree:
+        tree = revision(tree, "tree")
+    source = Source(tree or commit)
+    version = app_version(source, args.expect_version)
+    current = runtime(source)
+    base_commit = None
+    obsolete = []
+    review_protections = []
+    if args.type == "full":
+        if args.base:
+            raise ReleaseError("FULL does not accept an update base")
+        for path in sorted(PROTECTIONS | INSTALL):
+            current[path] = payload_file(source, path)
+        for path in PROTECTIONS:
+            if b"Require all denied" not in current[path]:
+                raise ReleaseError(f"Missing Apache deny rule in {path!r}")
+        if re.search(rb"(?im)^\s*(USE|DROP DATABASE|CREATE DATABASE)\s", current[SCHEMA]):
+            raise ReleaseError("Fresh schema must target only the caller's empty database")
+        check_dependencies(current)
+        migration = "fresh-schema-only"
+    else:
+        if not args.base:
+            raise ReleaseError("UPDATE requires an explicit base commit")
+        base_commit = revision(args.base, "commit")
+        git("merge-base", "--is-ancestor", base_commit, commit)
+        if base_commit == commit and not tree:
+            raise ReleaseError("UPDATE base and target are identical")
+        base = Source(base_commit)
+        app_version(base, version)
+        migration = migration_policy(source, base, base_commit)
+        previous = runtime(base, historical=True)
+        if base_commit == OLD_BASE:
+            previous.update({path: base.read(path) for path in TEMPLATE_HEADERS})
+        obsolete = sorted(previous.keys() - current.keys())
+        current = {path: data for path, data in current.items() if previous.get(path) != data}
+        review_protections = sorted(path for path in PROTECTIONS if source.entries.get(path) != base.entries.get(path))
+        if UPGRADE_GUIDE in source.entries:
+            current[UPGRADE_GUIDE] = payload_file(source, UPGRADE_GUIDE)
+
+    metadata = {
+        "format_version": FORMAT, "label": LABEL, "package_type": args.type.upper(),
+        "application_version": version, "source_kind": "candidate-tree" if tree else "git-commit",
+        "source_commit": None if tree else commit, "candidate_parent_commit": commit if tree else None,
+        "source_tree": tree or git("rev-parse", f"{commit}^{{tree}}").decode().strip(),
+        "source_inventory_sha256": sha(json_bytes(source.entries)),
+        "update_base_commit": base_commit, "migration_policy": migration, "obsolete_runtime_files": obsolete,
+        "protection_files_requiring_manual_review": review_protections,
+        "deployed_source_provenance": "UNVERIFIED" if base_commit else None,
+        "excluded_operational_paths": ["config/config.php", "uploads/", "logs/", "backups/"],
+        "template_policy": "column-headers-only", "file_mode": "0644",
+    }
+    current["RELEASE-METADATA.json"] = json_bytes(metadata)
+    current["TEST-BUILD.txt"] = (
+        f"{LABEL}\n\nPackage type: {args.type.upper()}\n"
+        "Read RELEASE-METADATA.json and follow the installation or upgrade guide for synthetic staging only.\n"
+        "Verify the archive SHA256 before extracting. Review obsolete files separately; do not delete them automatically.\n"
+    ).encode()
+    manifest = {path: {"sha256": sha(data), "size_bytes": len(data)} for path, data in sorted(current.items())}
+    current["PACKAGE-MANIFEST.json"] = json_bytes({"format_version": FORMAT, "label": LABEL, "files": manifest})
+    check_paths(current)
+    return metadata, current
+
+
+def verify_archive(data: bytes, expected: dict[str, bytes], expected_sha256: str | None = None) -> dict[str, bytes]:
+    if len(data) > TOTAL_LIMIT:
+        raise ReleaseError("Archive exceeds the validation limit")
+    if expected_sha256 is not None:
+        if not re.fullmatch(r"[a-fA-F0-9]{64}", expected_sha256):
+            raise ReleaseError("Expected archive SHA256 must be a 64-digit hexadecimal digest")
+        if sha(data) != expected_sha256.lower():
+            raise ReleaseError("Archive SHA256 differs from the independently supplied expected digest")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if archive.comment:
+            raise ReleaseError("Unexpected ZIP comment")
+        infos = archive.infolist()
+        names = [entry.orig_filename for entry in infos]
+        check_paths(names)
+        if names != sorted(expected):
+            raise ReleaseError("Archive inventory or ordering differs from the approved package")
+        if sum(entry.file_size for entry in infos) > TOTAL_LIMIT:
+            raise ReleaseError("Extracted size exceeds the validation limit")
+        for entry in infos:
+            if (
+                entry.orig_filename != entry.filename or entry.is_dir() or entry.date_time != STAMP
+                or entry.create_system != 3 or entry.external_attr != MODE << 16
+                or entry.compress_type != zipfile.ZIP_DEFLATED or entry.file_size > LIMIT
+                or entry.extra or entry.comment or entry.flag_bits
+            ):
+                raise ReleaseError(f"Unexpected ZIP member metadata for {entry.filename!r}")
+        actual = {name: archive.read(name) for name in names}  # Reading each member verifies its CRC.
+    manifest = json.loads(actual["PACKAGE-MANIFEST.json"])
+    fingerprints = {p: {"sha256": sha(b), "size_bytes": len(b)} for p, b in actual.items() if p != "PACKAGE-MANIFEST.json"}
+    if manifest != {"format_version": FORMAT, "label": LABEL, "files": fingerprints}:
+        raise ReleaseError("Package manifest is incomplete or a member checksum differs")
+    if actual != expected:
+        raise ReleaseError("Archive bytes differ from the approved revision inventory")
+    # ZipFile accepts some bytes outside member data and ignores some header fields.
+    # Compare the complete canonical encoding, including both headers and the end record.
+    if data != zip_bytes(expected):
+        raise ReleaseError("Unexpected ZIP bytes or metadata; archive differs from the complete canonical ZIP")
+    return actual
+
+
+def new_directory(path: Path) -> Path:
+    path = Path(os.path.abspath(path))
+    if path.parent.resolve() != path.parent or path == ROOT or ROOT in path.parents:
+        raise ReleaseError("Output must be outside the checkout with a real, existing parent directory")
+    path.mkdir(mode=0o700, exist_ok=False)
+    return path
+
+
+def write_extracted(path: Path, files: dict[str, bytes]) -> None:
+    destination = new_directory(path)
+    for name, data in files.items():
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as handle:
+            handle.write(data)
+        target.chmod(0o644)
+
+
+def main() -> int:
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.set_defaults(expected_sha256=None)
+    commands = cli.add_subparsers(dest="command", required=True)
+    for action in ("inventory", "build", "validate"):
+        parser = commands.add_parser(action)
+        parser.add_argument("--type", choices=("full", "update"), required=True)
+        parser.add_argument("--source", required=True, help="Full commit SHA, or parent commit for candidate")
+        parser.add_argument("--base", help="Full update-base commit SHA")
+        parser.add_argument("--candidate-tree", help="Tree SHA from an explicitly isolated candidate index")
+        parser.add_argument("--expect-version", required=True)
+        if action == "build":
+            parser.add_argument("--output-dir", required=True, type=Path)
+        elif action == "validate":
+            parser.add_argument("--archive", required=True, type=Path)
+            parser.add_argument("--expected-sha256", help="Trusted expected SHA256 for the complete ZIP")
+            parser.add_argument("--extract-to", type=Path, help="Extract verified bytes to a new directory")
+    args = cli.parse_args()
+    try:
+        metadata, files = package(args)
+        result = {"metadata": metadata, "file_count": len(files), "inventory": sorted(files)}
+        if args.command == "inventory":
+            print(json_bytes(result).decode(), end="")
+            return 0
+        if args.command == "build":
+            data = zip_bytes(files)
+        else:
+            if args.archive.stat().st_size > TOTAL_LIMIT:
+                raise ReleaseError("Archive exceeds the validation limit")
+            data = args.archive.read_bytes()
+        extracted = verify_archive(data, files, args.expected_sha256)
+        result.update(
+            archive_sha256=sha(data), archive_size_bytes=len(data), validated=True,
+            build_environment={"python": sys.version.split()[0], "zlib": zlib.ZLIB_RUNTIME_VERSION, "deflate_level": 9},
+        )
+        if args.command == "build":
+            identity = ("candidate-" + args.candidate_tree[:12]) if args.candidate_tree else ("commit-" + args.source[:12])
+            name = f"school-attendance-{args.expect_version}-TEST-BUILD-{identity}-{args.type.upper()}.zip"
+            target = new_directory(args.output_dir)
+            outputs = {
+                name: data, name + ".sha256": f"{sha(data)}  {name}\n".encode(),
+                "PACKAGE-MANIFEST.json": files["PACKAGE-MANIFEST.json"],
+                "RELEASE-METADATA.json": files["RELEASE-METADATA.json"],
+                "VALIDATION.json": json_bytes(dict(result, archive_name=name)),
+            }
+            for path, content in outputs.items():
+                with (target / path).open("xb") as handle:
+                    handle.write(content)
+            result["archive"] = str(target / name)
+        elif args.extract_to:
+            write_extracted(args.extract_to, extracted)
+        print(json_bytes(result).decode(), end="")
+        return 0
+    except (OSError, ValueError, zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError) as error:
+        print(f"Release build refused: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,306 @@
+<?php
+/** Executes only on validated package copies with a disposable launcher environment. */
+declare(strict_types=1);
+
+define('SEC001_HELPERS_ONLY', true);
+require __DIR__ . '/../sec001_personnel.php';
+require __DIR__ . '/../../tools/qa/process.php';
+require __DIR__ . '/../../tools/qa/environment.php';
+
+function rel_with_server(string $app, string $work, callable $checks): void
+{
+    $router = $work . '/router.php';
+    file_put_contents($router, '<?php if (!isset($_GET["plaintext_test"])) $_SERVER["HTTPS"]="on"; return false;');
+    $socket = stream_socket_server('tcp://127.0.0.1:0');
+    if ($socket === false) throw new RuntimeException('Cannot reserve a synthetic HTTP listener');
+    $address = stream_socket_get_name($socket, false);
+    fclose($socket);
+    $sessions = $work . '/session-' . bin2hex(random_bytes(5));
+    if (!mkdir($sessions, 0700)) throw new RuntimeException('Cannot create private session directory');
+    $server = proc_open([PHP_BINARY, '-d', "session.save_path=$sessions", '-d', 'display_errors=1',
+        '-S', $address, '-t', $app, $router], [
+        0 => ['file', '/dev/null', 'r'], 1 => ['file', "$sessions/server.log", 'a'],
+        2 => ['file', "$sessions/server.log", 'a'],
+    ], $pipes);
+    if (!is_resource($server)) throw new RuntimeException('Cannot start the synthetic application');
+    try {
+        for ($i = 0; $i < 100; $i++) {
+            $probe = @stream_socket_client("tcp://$address", $errno, $error, 0.1);
+            if ($probe !== false) {
+                fclose($probe);
+                $checks(new SecHttp($address));
+                return;
+            }
+            usleep(50000);
+        }
+        throw new RuntimeException('Synthetic application did not become ready');
+    } finally {
+        proc_terminate($server);
+        proc_close($server);
+        stab_remove_tree($sessions);
+    }
+}
+
+function rel_config(string $app, array $settings, string $db, string $key): void
+{
+    $cfg = [
+        'db_host' => '127.0.0.1;port=' . $settings['port'], 'db_name' => $db,
+        'db_user' => $settings['user'], 'db_pass' => $settings['password'],
+        'base_url' => '', 'setup_key' => $key, 'registration_enabled' => false, 'limosms_api_key' => '',
+    ];
+    $file = "$app/config/config.php";
+    $stream = fopen($file, 'xb');
+    if ($stream === false) throw new RuntimeException('Refusing to overwrite configuration');
+    $data = '<?php return ' . var_export($cfg, true) . ';';
+    $written = fwrite($stream, $data);
+    fclose($stream);
+    if ($written !== strlen($data) || !chmod($file, 0600)) throw new RuntimeException('Cannot write private configuration');
+}
+
+function rel_expect_page(SecHttp $http, string $route, string $text = ''): void
+{
+    [$status, $html] = $http->request($route);
+    stab_check($status === 200 && str_contains($html, $text), 'HTTP response and expected content ' . $route);
+}
+
+function rel_check_extracted_php(string $full): void
+{
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($full, FilesystemIterator::SKIP_DOTS)) as $entry) {
+        if ($entry->getExtension() !== 'php') continue;
+        $check = proc_open([PHP_BINARY, '-l', $entry->getPathname()], [
+            0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => STDERR,
+        ], $pipes);
+        if (!is_resource($check) || proc_close($check) !== 0) throw new RuntimeException('Packaged PHP lint failed');
+    }
+    stab_check(true, 'all extracted FULL PHP files pass syntax checks');
+    $code = 'require $argv[1]."/includes/import_helpers.php";
+        $r=read_xlsx_rows($argv[1]."/templates/personnel_comprehensive_v7_6.xlsx");
+        exit(count($r)===1 && count($r[0])===12 && $r[0][0]==="username" && $r[0][11]==="active" ? 0 : 1);';
+    $check = proc_open([PHP_BINARY, '-r', $code, $full], [0 => STDIN, 1 => STDOUT, 2 => STDERR], $pipes);
+    stab_check(is_resource($check) && proc_close($check) === 0, 'packaged XLSX works with the packaged importer');
+}
+
+function rel_seed(PDO $pdo, string $password, string $date): void
+{
+    $admin = sec_user($pdo, 'rel_admin', 'admin', 1, $password);
+    $teacher = sec_user($pdo, 'rel_teacher', 'teacher', 1, $password);
+    foreach ([
+        "UPDATE users SET first_name='REL Teacher' WHERE id=$teacher",
+        "UPDATE school_settings SET school_name='REL Synthetic School' WHERE id=1",
+        "INSERT INTO academic_years(id,name,is_current) VALUES(1,'REL Synthetic Year',1)",
+        "INSERT INTO majors(id,title) VALUES(1,'REL Synthetic Program')",
+        "INSERT INTO school_classes(id,academic_year_id,grade_id,major_id,name,code) VALUES(1,1,1,1,'REL Class A','REL-A')",
+        "INSERT INTO subjects(id,title,weekly_hours) VALUES(1,'REL Synthetic Subject',2)",
+        "INSERT INTO students(id,student_code,first_name,last_name,class_id) VALUES(1,'0007','REL Student','Fixture',1)",
+        "INSERT INTO teaching_assignments(id,class_id,subject_id,teacher_user_id) VALUES(1,1,1,$teacher)",
+        "INSERT INTO personnel_profiles(user_id,position_id,personnel_code) VALUES($teacher,1,'REL-PERSONNEL')",
+        "INSERT INTO personnel_attendance(user_id,attendance_date,status,recorded_by) VALUES($teacher,'$date','present',$admin)",
+        "INSERT INTO attendance_sessions(id,assignment_id,session_date,created_by) VALUES(1,1,'$date',$teacher)",
+        "INSERT INTO attendance_records(session_id,student_id,status,marked_by) VALUES(1,1,'present',$teacher)",
+        "INSERT INTO finance_rules(id,academic_year_id,code,title,amount_toman,state,created_by) VALUES(1,1,'REL-FEE','REL Synthetic Fee',123456,'published',$admin)",
+        "INSERT INTO finance_student_charges(id,rule_id,student_id,academic_year_id,class_id_snapshot,title_snapshot,amount_toman,created_by)
+            VALUES(1,1,1,1,1,'REL Synthetic Fee',123456,$admin)",
+        "INSERT INTO finance_installments(charge_id,installment_no,due_date,amount_toman) VALUES(1,1,'$date',123456)",
+    ] as $query) $pdo->exec($query);
+
+    $addStudent = $pdo->prepare(
+        'INSERT INTO students (id,student_code,first_name,last_name,class_id) VALUES (?,?,?,?,1)'
+    );
+    $linkAccount = $pdo->prepare(
+        'INSERT INTO student_accounts (student_id,user_id,auth_version,must_change_password,provisioned_by)
+            VALUES (?,?,?,?,?)'
+    );
+    $addStudent->execute([2, '0008', 'REL Forced', 'Fixture']);
+    $addStudent->execute([3, '0009', 'REL Inactive', 'Fixture']);
+    $student = sec_user($pdo, 'rel_student', 'student', 1, $password);
+    $forced = sec_user($pdo, 'rel_student_forced', 'student', 1, $password);
+    $inactive = sec_user($pdo, 'rel_student_inactive', 'student', 0, $password);
+    $linkAccount->execute([1, $student, 7, 0, $admin]);
+    $linkAccount->execute([2, $forced, 11, 1, $admin]);
+    $linkAccount->execute([3, $inactive, 13, 0, $admin]);
+}
+
+function rel_student_accounts(PDO $pdo): array
+{
+    return $pdo->query("SELECT u.id, u.username, u.role, u.password_hash, u.active,
+        sa.student_id, sa.auth_version, sa.must_change_password
+        FROM users u LEFT JOIN student_accounts sa ON sa.user_id=u.id
+        WHERE u.role='student' ORDER BY u.id")->fetchAll(PDO::FETCH_ASSOC);
+}
+
+function rel_check_student_portal(string $app, string $work, string $password): void
+{
+    rel_with_server($app, $work, function (SecHttp $http) use ($password): void {
+        stab_check($http->login('rel_student', $password), 'student authenticates with the original password');
+        rel_expect_page($http, '/student/index.php', 'REL Student');
+        rel_expect_page($http, '/student/grades.php', 'REL Synthetic Subject');
+
+        $http->cookie = '';
+        stab_check($http->login('rel_student_forced', $password), 'forced-change student authenticates with the original password');
+        [$status, , $headers] = $http->request('/student/index.php');
+        stab_check($status === 302 && str_contains($headers, 'student/password.php'),
+            'forced-change student is redirected away from the dashboard');
+        rel_expect_page($http, '/student/password.php', 'تغییر رمز');
+
+        $http->cookie = '';
+        stab_check(!$http->login('rel_student_inactive', $password), 'inactive student account cannot sign in');
+    });
+}
+
+function rel_rows(PDO $pdo): array
+{
+    $data = [];
+    foreach (['school_settings', 'academic_years', 'school_classes', 'students', 'users', 'student_accounts', 'personnel_profiles',
+        'personnel_attendance', 'attendance_sessions', 'attendance_records', 'finance_rules',
+        'finance_student_charges', 'finance_installments'] as $table) {
+        $data[$table] = $pdo->query("SELECT * FROM `$table` ORDER BY 1")->fetchAll(PDO::FETCH_ASSOC);
+    }
+    return $data;
+}
+
+function rel_hashes(string $root): array
+{
+    $hashes = [];
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $file) {
+        if ($file->isLink() || !$file->isFile()) throw new RuntimeException('Unexpected rehearsal entry');
+        $hashes[substr($file->getPathname(), strlen($root) + 1)] = hash_file('sha256', $file->getPathname());
+    }
+    ksort($hashes);
+    return $hashes;
+}
+
+if (PHP_SAPI !== 'cli' || $argc !== 3) exit(2);
+$root = dirname(__DIR__, 2);
+$work = $argv[2];
+if (!qa_private_directory($work, $root)) throw new RuntimeException('Rehearsal requires a private source directory');
+$probeDirectory = qa_new_temp($root);
+try {
+    [$settings, $reason] = qa_database_preflight($argv[1], $root, $probeDirectory, static fn() => false);
+} finally {
+    qa_remove_temp($probeDirectory);
+}
+if ($settings === null) throw new RuntimeException('Disposable rehearsal database preflight failed: ' . $reason);
+$pdo = new PDO('mysql:host=127.0.0.1;port=' . $settings['port'] . ';charset=utf8mb4', $settings['user'], $settings['password'], [
+    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false,
+]);
+echo 'Engine ' . $pdo->query('SELECT VERSION()')->fetchColumn() . '; PHP ' . PHP_VERSION . "\n";
+
+$created = [];
+try {
+    foreach (['full', 'update'] as $phase) {
+        $db = stab_database_prefix($settings, 'release') . $phase . '_' . bin2hex(random_bytes(8));
+        $pdo->exec("CREATE DATABASE `$db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        $created[] = $db;
+        $pdo->exec("USE `$db`");
+        $started = hrtime(true);
+        $password = bin2hex(random_bytes(16));
+        if ($phase === 'full') {
+            $full = "$work/full";
+            rel_check_extracted_php($full);
+            $sql = file_get_contents("$full/database/schema.sql");
+            stab_sql($pdo, $sql);
+            $freshDefinitions = stab_definitions($pdo);
+            stab_check(count($freshDefinitions) === 76, 'packaged schema creates 76 tables');
+            try {
+                stab_sql($pdo, $sql);
+                throw new RuntimeException('Repeated schema import unexpectedly succeeded');
+            } catch (PDOException $error) {
+                stab_check($error->getCode() === '42S01', 'packaged fresh schema refuses a second import');
+            }
+
+            $key = bin2hex(random_bytes(32));
+            rel_config($full, $settings, $db, $key);
+            rel_with_server($full, $work, function (SecHttp $http) use ($password, $key, $pdo): void {
+                stab_check($http->request('/create_admin.php?plaintext_test=1')[0] === 403, 'setup requires HTTPS');
+                [$status, $html] = $http->request('/create_admin.php');
+                stab_check($status === 200 && !str_contains($html, $key), 'setup form keeps the private key out of HTML');
+                stab_check($http->request('/create_admin.php', ['_csrf' => 'invalid'])[0] === 419, 'setup rejects invalid CSRF');
+                $form = ['_csrf' => $http->csrf('/create_admin.php'), 'setup_key' => 'invalid', 'username' => 'rel_admin',
+                    'first_name' => 'Synthetic', 'last_name' => 'Administrator', 'password' => $password, 'password_confirm' => $password];
+                stab_check($http->request('/create_admin.php', $form)[0] === 422, 'setup rejects wrong key');
+                $form['setup_key'] = $key;
+                stab_check($http->request('/create_admin.php', $form)[0] === 302, 'real packaged setup creates the administrator');
+                stab_check($http->request('/create_admin.php')[0] === 403 && $http->request('/create_admin.php', $form)[0] === 403,
+                    'setup refuses reuse by GET and POST');
+                stab_check($http->login('rel_admin', $password), 'fresh packaged admin login works');
+                rel_expect_page($http, '/index.php');
+                rel_expect_page($http, '/admin/import.php', 'templates/personnel_comprehensive_v7_6.xlsx');
+                rel_expect_page($http, '/assets/css/app.css');
+                rel_expect_page($http, '/assets/fonts/vazirmatn-regular.woff2', 'wOF2');
+                stab_check((int)$pdo->query('SELECT COUNT(*) FROM user_login_history')->fetchColumn() === 1, 'fresh login is audited');
+            });
+        } else {
+            // Provision the historical staging fixture before seeding data or applying the UPDATE.
+            for ($i = 0; $i <= 8; $i++) stab_sql($pdo, file_get_contents(sprintf('%s/sql/%02d.sql', $work, $i)));
+            $checks = stab_definitions($pdo); // Read-only compatibility preflight.
+            stab_check($checks === $freshDefinitions, 'read-only preflight matches packaged schema, indexes and constraints');
+            $installed = "$work/installed";
+            rel_config($installed, $settings, $db, '');
+            $date = (new DateTimeImmutable('now', new DateTimeZone('Asia/Tehran')))->format('Y-m-d');
+            rel_seed($pdo, $password, $date);
+            mkdir("$installed/uploads", 0700);
+            file_put_contents("$installed/uploads/synthetic.txt", 'Preserve this synthetic upload.');
+            file_put_contents("$installed/.htaccess", "\n# Synthetic host override\n", FILE_APPEND);
+            rel_with_server($installed, $work, function (SecHttp $http) use ($password): void {
+                stab_check($http->login('rel_admin', $password), 'login on the exact historical runtime before update');
+                rel_expect_page($http, '/index.php', 'REL Synthetic School');
+            });
+            rel_check_student_portal($installed, $work, $password);
+
+            $beforeRows = rel_rows($pdo);
+            $beforeStudentAccounts = rel_student_accounts($pdo);
+            stab_check(count($beforeStudentAccounts) === 3 &&
+                array_column($beforeStudentAccounts, 'student_id') === [1, 2, 3] &&
+                array_column($beforeStudentAccounts, 'auth_version') === [7, 11, 13] &&
+                array_column($beforeStudentAccounts, 'must_change_password') === [0, 1, 0] &&
+                array_column($beforeStudentAccounts, 'active') === [1, 1, 0],
+                'historical student fixtures have distinct relationships, generations and account states');
+            $beforeFiles = rel_hashes($installed);
+            $updates = rel_hashes("$work/update");
+            foreach ($updates as $name => $hash) {
+                if (in_array($name, ['PACKAGE-MANIFEST.json', 'RELEASE-METADATA.json', 'TEST-BUILD.txt'], true)) continue;
+                if (str_ends_with($name, '.sql') || in_array($name, ['create_admin.php', 'config/config.php'], true)) {
+                    throw new RuntimeException('Unexpected UPDATE member');
+                }
+                $destination = "$installed/$name";
+                if (!is_dir(dirname($destination))) mkdir(dirname($destination), 0700, true);
+                if (!copy("$work/update/$name", $destination) || hash_file('sha256', $destination) !== $hash) {
+                    throw new RuntimeException('Failed to apply a verified UPDATE member');
+                }
+            }
+            $afterFiles = rel_hashes($installed);
+            foreach (array_diff_key($beforeFiles, $updates) as $name => $hash) {
+                if (($afterFiles[$name] ?? null) !== $hash) throw new RuntimeException('Untouched file or operational data changed');
+            }
+            foreach (json_decode(file_get_contents("$work/runtime.json"), true, 512, JSON_THROW_ON_ERROR) as $name) {
+                if (($afterFiles[$name] ?? null) !== hash_file('sha256', "$work/full/$name")) {
+                    throw new RuntimeException('Updated runtime differs at ' . $name);
+                }
+            }
+            stab_check(true, 'complete target runtime matches FULL while configuration, upload and host rules are preserved');
+            stab_check(!is_file("$installed/create_admin.php") && !is_file("$installed/database/schema.sql"),
+                'UPDATE did not deploy installer or fresh schema');
+            stab_check(rel_student_accounts($pdo) === $beforeStudentAccounts,
+                'student identity, relationship, password hash, activation, generation and forced-change state survive UPDATE');
+            stab_check(rel_rows($pdo) === $beforeRows && stab_definitions($pdo) === $checks,
+                'exact business records and database structure survive UPDATE with no SQL replay');
+
+            rel_with_server($installed, $work, function (SecHttp $http) use ($password, $date): void {
+                stab_check($http->login('rel_admin', $password), 'existing administrator login survives upgrade');
+                rel_expect_page($http, '/index.php', 'REL Synthetic School');
+                rel_expect_page($http, '/admin/teachers.php', 'rel_teacher');
+                rel_expect_page($http, '/admin/personnel_attendance.php?date=' . $date, 'REL Teacher');
+                rel_expect_page($http, '/admin/reports.php', 'REL Class A');
+                rel_expect_page($http, '/admin/finance_reports.php', '0007');
+                [$status, $csv, $headers] = $http->request('/admin/finance_reports.php?format=csv');
+                stab_check($status === 200 && str_contains($headers, 'text/csv') &&
+                    str_contains($csv, '0007') && str_contains($csv, '123456'), 'SEC-002 financial CSV preserves identifier and amount');
+            });
+            rel_check_student_portal($installed, $work, $password);
+            stab_check(rel_rows($pdo) === $beforeRows, 'school, student, personnel, attendance and financial data remain intact after HTTP checks');
+        }
+        printf("PASS %s rehearsal in %.2f seconds\n", strtoupper($phase), (hrtime(true) - $started) / 1e9);
+    }
+} finally {
+    foreach ($created as $db) $pdo->exec("DROP DATABASE `$db`");
+}

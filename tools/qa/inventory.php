@@ -26,6 +26,7 @@ foreach ($offline as $name) {
 }
 
 $smokes = ['student_staging_smoke', 'v74_staging_smoke', 'v75_staging_smoke'];
+$tests['release-builder'] = ['file' => 'tests/qa/release_builder.php', 'timeout' => 60];
 $tests['lint'] = ['file' => 'tools/qa/lint.php', 'timeout' => 120];
 $tests['runner-self-test'] = ['file' => 'tests/qa/runner.php', 'timeout' => 45];
 $tests['stab001_installation'] = [
@@ -49,7 +50,7 @@ foreach ($smokes as $name) {
     ];
 }
 
-$quick = [...$offline, 'lint', 'runner-self-test'];
+$quick = [...$offline, 'lint', 'runner-self-test', 'release-builder'];
 $integration = ['stab001_installation', 'sec001_personnel', 'sec001_r1', 'data001_personnel', 'sec002_export_http'];
 return [$tests, [
     'quick' => $quick,
