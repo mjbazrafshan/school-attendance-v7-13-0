@@ -2,9 +2,9 @@ name: QA
 
 on:
   pull_request:
-    branches: [chore/qa-infrastructure-a4, fix/security-export-a5]
+    branches: [chore/qa-infrastructure-a4, fix/security-export-a5, feat/release-builder-a6]
   push:
-    branches: [fix/personnel-integrity-a3, chore/qa-infrastructure-a4, fix/security-export-a5, feat/release-builder-a6]
+    branches: [fix/personnel-integrity-a3, chore/qa-infrastructure-a4, fix/security-export-a5, feat/release-builder-a6, fix/backup-recovery-a7]
   workflow_dispatch:
 
 permissions:

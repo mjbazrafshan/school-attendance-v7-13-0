@@ -27,24 +27,52 @@ function transfer_confirm_admin(PDO $pdo,int $id,string $password): bool
     return $hash!=='' && password_verify($password,$hash);
 }
 
-/** پاک‌کردن فایل موقت پیش‌نمایش بعد از پایان مهلت یا عملیات. */
-function transfer_drop_preview(): void
+function transfer_drop_preview(RecoveryMaintenance $recovery): void
 {
-    $existing=$_SESSION['_transfer_restore']??null;
-    if(is_array($existing) && isset($existing['path']) && is_string($existing['path']) && str_starts_with($existing['path'],sys_get_temp_dir().'/forsat_preview_') && is_file($existing['path'])) @unlink($existing['path']);
+    $name = $_SESSION['_transfer_restore']['name'] ?? null;
     unset($_SESSION['_transfer_restore']);
+    if (is_string($name)) $recovery->dropPreview($name);
 }
 
-if(isset($_SESSION['_transfer_restore']) && time()>(int)($_SESSION['_transfer_restore']['expires']??0)) transfer_drop_preview();
+function transfer_post_value(string $key): string
+{
+    return is_string($_POST[$key] ?? null) ? $_POST[$key] : '';
+}
+
+function transfer_pending_preview(): array
+{
+    $pending = $_SESSION['_transfer_restore'] ?? null;
+    if (!is_array($pending) || !is_string($pending['name'] ?? null)
+        || !is_string($pending['sha256'] ?? null) || (int)($pending['expires'] ?? 0) <= time()) {
+        throw new RuntimeException('اعتبار پیش‌نمایش پایان یافته؛ فایل را دوباره انتخاب کن.');
+    }
+    return $pending;
+}
+
+function transfer_restore_response(string $message, int $status): never
+{
+    http_response_code($status);
+    header('Content-Type: text/plain; charset=utf-8');
+    exit($message);
+}
+
+try {
+    $recovery->prunePreviews(time());
+    if (isset($_SESSION['_transfer_restore']) && time() >= (int)($_SESSION['_transfer_restore']['expires'] ?? 0)) {
+        transfer_drop_preview($recovery);
+    }
+} catch (Throwable) {
+    $error = 'پاک‌سازی پیش‌نمایش به بررسی مسئول سامانه نیاز دارد.';
+}
 if(is_post()) {
     verify_csrf();
     $action=post_string('action',20);
     try {
-        if(!extension_loaded('openssl') || !extension_loaded('zlib')) throw new RuntimeException('برای این بخش، OpenSSL و Zlib باید روی هاست فعال باشند.');
+        if($action !== 'cancel' && (!extension_loaded('openssl') || !extension_loaded('zlib'))) throw new RuntimeException('برای این بخش، OpenSSL و Zlib باید روی هاست فعال باشند.');
         if($action==='create') {
-            if(!transfer_confirm_admin($pdo,(int)$actor['id'],(string)($_POST['admin_password']??'')))throw new RuntimeException('رمز حساب مدیر درست نیست.');
-            $pass=(string)($_POST['backup_password']??'');
-            if(!hash_equals($pass,(string)($_POST['backup_confirm']??'')))throw new RuntimeException('گذرواژه بکاپ و تکرار آن یکسان نیست.');
+            if(!transfer_confirm_admin($pdo,(int)$actor['id'],transfer_post_value('admin_password')))throw new RuntimeException('رمز حساب مدیر درست نیست.');
+            $pass=transfer_post_value('backup_password');
+            if(!hash_equals($pass,transfer_post_value('backup_confirm')))throw new RuntimeException('گذرواژه بکاپ و تکرار آن یکسان نیست.');
             $snapshot=transfer_snapshot($pdo);
             $bytes=transfer_encrypt($snapshot,$pass);
             $hash=hash('sha256',$bytes);
@@ -57,70 +85,116 @@ if(is_post()) {
             echo $bytes;exit;
         }
         if($action==='preview') {
-            transfer_drop_preview();
+            transfer_drop_preview($recovery);
             if(!isset($_FILES['backup']) || !is_array($_FILES['backup']))throw new RuntimeException('فایل بکاپ را انتخاب کن.');
             $file=$_FILES['backup'];
-            if((int)$file['error']!==UPLOAD_ERR_OK)throw new RuntimeException('آپلود فایل ناموفق بود؛ محدودیت حجم PHP هاست را بررسی کن.');
+            if(($file['error'] ?? null)!==UPLOAD_ERR_OK || !is_int($file['size'] ?? null) || !is_string($file['tmp_name'] ?? null))throw new RuntimeException('آپلود فایل ناموفق بود؛ محدودیت حجم PHP هاست را بررسی کن.');
             if((int)$file['size']<54 || (int)$file['size']>TRANSFER_MAX_UPLOAD_BYTES)throw new RuntimeException('اندازه بکاپ خارج از محدوده مجاز است (حداکثر ۲۴ مگابایت).');
             if(!is_uploaded_file((string)$file['tmp_name']))throw new RuntimeException('فایل آپلودشده معتبر نیست.');
-            $bytes=file_get_contents((string)$file['tmp_name']);
+            transfer_require_memory($file['size'] * 3);
+            $bytes=@file_get_contents($file['tmp_name'], false, null, 0, TRANSFER_MAX_UPLOAD_BYTES + 1);
             if($bytes===false)throw new RuntimeException('خواندن فایل بارگذاری‌شده ممکن نیست.');
-            $pass=(string)($_POST['backup_password']??'');
+            $pass=transfer_post_value('backup_password');
             $snapshot=transfer_decrypt($bytes,$pass);
             $info=transfer_validate_snapshot($pdo,$snapshot);
-            $path=sys_get_temp_dir().'/forsat_preview_'.bin2hex(random_bytes(16)).'.bin';
-            if(file_put_contents($path,$bytes,LOCK_EX)!==strlen($bytes))throw new RuntimeException('ذخیره امن فایل موقت ممکن نیست.');
-            @chmod($path,0600);
+            $name = $recovery->storePreview($bytes);
             $_SESSION['_transfer_restore']=[
-                'path'=>$path,'sha256'=>hash('sha256',$bytes),'expires'=>time()+900,
+                'name'=>$name,'sha256'=>hash('sha256',$bytes),'expires'=>time()+RecoveryMaintenance::PREVIEW_TTL,
                 'tables'=>$info['table_count'],'rows'=>$info['row_count'],'created_at'=>(string)($snapshot['created_at']??''),
             ];
             $message='فایل معتبر است و ساختار با دیتابیس فعلی مطابقت دارد. پیش‌نمایش بررسی شد؛ برای بازیابی باید دوباره گذرواژه‌ها و عبارت تأیید وارد شوند.';
         } elseif($action==='cancel') {
-            transfer_drop_preview();$message='فایل موقت بازیابی حذف شد.';
+            transfer_drop_preview($recovery);$message='فایل موقت بازیابی حذف شد.';
         } elseif($action==='restore') {
-            $pending=$_SESSION['_transfer_restore']??null;
-            if(!is_array($pending) || time()>(int)($pending['expires']??0) || !is_file((string)($pending['path']??'')))throw new RuntimeException('اعتبار پیش‌نمایش پایان یافته؛ فایل را دوباره انتخاب کن.');
-            if((string)($_POST['typed_confirmation']??'')!=='RESTORE ALL')throw new RuntimeException('عبارت تأیید باید دقیقاً RESTORE ALL باشد.');
-            if((string)($_POST['acknowledge']??'')!=='1')throw new RuntimeException('تأیید جایگزینی همه اطلاعات الزامی است.');
-            if(!transfer_confirm_admin($pdo,(int)$actor['id'],(string)($_POST['admin_password']??'')))throw new RuntimeException('رمز حساب مدیر صحیح نیست.');
-            $bytes=file_get_contents((string)$pending['path']);
-            if($bytes===false || !hash_equals((string)$pending['sha256'],hash('sha256',$bytes)))throw new RuntimeException('فایل پیش‌نمایش تغییر کرده است.');
-            $snapshot=transfer_decrypt($bytes,(string)($_POST['backup_password']??''));
-            transfer_validate_snapshot($pdo,$snapshot);
-            // قفل فایل محلی، مانع دو restore همزمان حتی پیش از اتصال به MySQL می‌شود.
-            $lockFile=sys_get_temp_dir().'/forsat_lock_'.substr(hash('sha256',__DIR__.'/..'),0,20);
-            $lock=fopen($lockFile,'c+');if(!$lock || !flock($lock,LOCK_EX|LOCK_NB))throw new RuntimeException('عملیات بازیابی دیگری در حال انجام است.');
-            $marker=sys_get_temp_dir().'/forsat_maintenance_'.substr(hash('sha256',realpath(__DIR__.'/..') ?: __DIR__.'/..'),0,20);
-            $maintenance=false;
-            try {
-                if(file_put_contents($marker,(string)time(),LOCK_EX)===false)throw new RuntimeException('فعال‌کردن حالت نگهداری ناموفق بود.');
-                @chmod($marker,0600);$maintenance=true;
-                // درخواست‌های آغازشده پیش از فعال‌شدن Maintenance باید فرصت پایان داشته باشند.
-                usleep(1000000);
-                transfer_restore($pdo,$snapshot,(string)$actor['username'],hash('sha256',$bytes));
-            }finally {
-                if($maintenance)@unlink($marker);
-                flock($lock,LOCK_UN);fclose($lock);
+            if (($config['recovery_single_host'] ?? false) !== true) {
+                throw new RuntimeException('مسئول سامانه باید پیش از بازیابی، شرایط هاست تک‌سرور را در تنظیمات خصوصی تأیید کند.');
             }
-            transfer_drop_preview();
-            // تمام نشست‌های قبلی با توکن نسل جدید نامعتبرند؛ نشست فعلی هم پاک می‌شود.
-            $_SESSION=[];session_regenerate_id(true);
-            $_SESSION['_flash']=['type'=>'success','message'=>'بازیابی اطلاعات با موفقیت انجام شد. همه نشست‌های قبلی باطل شدند؛ با حساب موجود در فایل پشتیبان وارد شوید.'];
+            $pending = transfer_pending_preview();
+            if (transfer_post_value('typed_confirmation') !== 'RESTORE ALL') throw new RuntimeException('عبارت تأیید باید دقیقاً RESTORE ALL باشد.');
+            if (transfer_post_value('acknowledge') !== '1') throw new RuntimeException('تأیید جایگزینی همه اطلاعات الزامی است.');
+            $adminPassword = transfer_post_value('admin_password');
+            if (!transfer_confirm_admin($pdo, (int)$actor['id'], $adminPassword)) throw new RuntimeException('رمز حساب مدیر صحیح نیست.');
+
+            try {
+                transfer_require_memory(TRANSFER_MAX_UPLOAD_BYTES);
+                $bytes = $recovery->readPreview($pending['name'], TRANSFER_MAX_UPLOAD_BYTES);
+                if (!hash_equals($pending['sha256'], hash('sha256', $bytes))) throw new RecoveryUnavailable();
+            } catch (RecoveryUnavailable) {
+                transfer_drop_preview($recovery);
+                throw new RuntimeException('فایل پیش‌نمایش موجود نیست یا تغییر کرده است. فایل را دوباره انتخاب کن.');
+            }
+            $archiveBytes = strlen($bytes);
+            $snapshot = transfer_decrypt($bytes, transfer_post_value('backup_password'));
+            transfer_validate_snapshot($pdo, $snapshot);
+            unset($bytes);
+
+            ignore_user_abort(true);
+            try {
+                $recovery->begin(static function (): void {
+                    if (!session_write_close()) throw new RecoveryUnavailable();
+                });
+            } catch (Throwable) {
+                recovery_unavailable();
+            }
+
+            try {
+                if (!@session_start()) throw new RuntimeException('بازخوانی نشست ممکن نشد.');
+                $freshActor = current_user(true);
+                if (($freshActor['role'] ?? '') !== 'admin' || $freshActor['id'] !== $actor['id']
+                    || !hash_equals(csrf_token(), transfer_post_value('_csrf'))
+                    || !transfer_confirm_admin($pdo, (int)$actor['id'], $adminPassword)
+                    || transfer_pending_preview() !== $pending) {
+                    throw new RuntimeException('مجوز مدیر یا اعتبار پیش‌نمایش پس از توقف درخواست‌ها تغییر کرده است.');
+                }
+                transfer_require_memory($archiveBytes * 2);
+                $rechecked = $recovery->readPreview($pending['name'], $archiveBytes);
+                if (!hash_equals($pending['sha256'], hash('sha256', $rechecked))) {
+                    throw new RuntimeException('محتوای پیش‌نمایش پس از توقف درخواست‌ها تغییر کرده است.');
+                }
+                unset($rechecked);
+                // Consume before mutation. A failed transactional restore always requires a new preview.
+                transfer_drop_preview($recovery);
+                transfer_restore($pdo, $snapshot, (string)$freshActor['username'], $pending['sha256']);
+            } catch (TransferRecoveryState $failure) {
+                error_log('Recovery requires verification. Outcome: ' . $failure->outcome);
+                $message = $failure->outcome === 'committed'
+                    ? 'دیتابیس بازیابی شد، اما پاک‌سازی اتصال کامل نشد. نگهداری برای بررسی مسئول سامانه فعال است.'
+                    : 'نتیجه یا پاک‌سازی عملیات نیاز به بررسی مسئول سامانه دارد. نگهداری فعال است.';
+                transfer_restore_response($message, 503);
+            } catch (Throwable $failure) {
+                try {
+                    $recovery->complete();
+                } catch (Throwable) {
+                    recovery_unavailable();
+                }
+                error_log('Recovery stopped before a confirmed commit: ' . get_class($failure));
+                transfer_restore_response('بازیابی ثبت نشد. وضعیت درخواست و پیش‌نمایش را دوباره بررسی کنید.', 409);
+            }
+
+            try {
+                $_SESSION = [];
+                if (!@session_regenerate_id(true)) throw new RecoveryUnavailable();
+                $_SESSION['_flash'] = ['type'=>'success','message'=>'بازیابی اطلاعات انجام شد. با حساب داخل پشتیبان وارد شوید.'];
+                if (!@session_write_close()) throw new RecoveryUnavailable();
+                $recovery->complete();
+            } catch (Throwable) {
+                error_log('Recovery committed; request cleanup requires operator verification.');
+                transfer_restore_response('دیتابیس بازیابی شد، اما پاک‌سازی نهایی کامل نشد. نگهداری برای بررسی مسئول سامانه فعال است.', 503);
+            }
             redirect('login.php?restored=1');
         } else throw new RuntimeException('نوع عملیات مشخص نشده است.');
     }catch(Throwable $e){
-        error_log('Backup/restore failure: '.get_class($e).' '.substr($e->getMessage(),0,150));
-        $error=$e instanceof RuntimeException?$e->getMessage():'عملیات انجام نشد. گزارش خطای سرور را بررسی کن.';
+        error_log('Backup/restore failure: ' . get_class($e));
+        $error=get_class($e) === RuntimeException::class ? $e->getMessage() : 'عملیات انجام نشد. وضعیت پشتیبان یا تنظیمات هاست را بررسی کن.';
     }
 }
 $preview=$_SESSION['_transfer_restore']??null;
 try{$events=$pdo->query('SELECT event_type,actor_username,table_count,row_count,created_at FROM data_transfer_events ORDER BY id DESC LIMIT 15')->fetchAll();}
-catch(Throwable $e){$events=[];$error=$error?:'ابتدا اسکریپت ارتقای نسخه ۷.۱۰ را اجرا کن.';}
+catch(Throwable $e){$events=[];$error=$error?:'خواندن تاریخچه ممکن نشد. ساختار نصب را با مسئول سامانه بررسی کن.';}
 require __DIR__.'/../includes/header.php';
 ?>
 <section class="card"><h2>پشتیبان کامل و رمزگذاری‌شده</h2>
-<p class="help-text">این فایل برای <strong>بازیابی کل دیتابیس</strong> است و تمام بخش‌های سامانه، کاربران، سوابق، نمرات و تنظیمات دیتابیس را شامل می‌شود. فایل به‌صورت AES-256-GCM رمزگذاری می‌شود و بدون گذرواژه مستقل بکاپ باز نمی‌شود.</p>
+<p class="help-text">این فایل برای <strong>بازیابی کل دیتابیس</strong> است و کاربران، سوابق، نمرات و تنظیمات دیتابیس را شامل می‌شود. برای فایل‌های برنامه، تنظیمات خصوصی، آپلودها و قواعد هاست پشتیبان جداگانه بگیر. فایل به‌صورت AES-256-GCM رمزگذاری می‌شود و بدون گذرواژه مستقل بکاپ باز نمی‌شود.</p>
 <?php if($error):?><div class="alert alert-error" role="alert"><?=e($error)?></div><?php endif;?>
 <?php if($message):?><div class="alert alert-success" role="status"><?=e($message)?></div><?php endif;?>
 <form method="post" autocomplete="off"><?=csrf_field()?><input type="hidden" name="action" value="create">

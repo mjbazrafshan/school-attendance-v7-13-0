@@ -89,6 +89,7 @@ includes/personnel_attendance_helpers.php
 includes/personnel_import.php
 includes/personnel_password_service.php
 includes/personnel_profile_service.php
+includes/recovery_maintenance.php
 includes/registration_participation.php
 includes/schedule_helpers.php
 includes/school_profile.php

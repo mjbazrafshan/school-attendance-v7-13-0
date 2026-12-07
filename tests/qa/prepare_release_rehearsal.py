@@ -2,11 +2,8 @@
 import argparse
 import hashlib
 from pathlib import Path
-import posixpath
-import re
 import sys
 from types import SimpleNamespace
-from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import build_release as release
@@ -29,13 +26,7 @@ def check_upgrade_guide(files):
     guide = files.get(release.UPGRADE_GUIDE, b"").decode("utf-8")
     if release.LABEL not in guide:
         raise release.ReleaseError("Packaged UPDATE guide lacks the test-build designation")
-    for link in re.findall(r"\[[^\]\n]+\]\(([^\s)]+)\)", guide):
-        destination = urlsplit(link)
-        if destination.scheme or destination.netloc or not destination.path:
-            continue
-        path = posixpath.normpath(posixpath.join("docs", unquote(destination.path)))
-        if path not in files:
-            raise release.ReleaseError(f"Packaged UPDATE guide references missing member {path!r}")
+    release.check_guide_links(files, release.UPGRADE_GUIDE)
 
 
 def main():
@@ -54,6 +45,11 @@ def main():
         if archive.stat().st_size > release.TOTAL_LIMIT:
             raise release.ReleaseError("Rehearsal archive exceeds the validation limit")
         files = release.verify_archive(archive.read_bytes(), expected)
+        if release.RECOVERY_GUIDES & files.keys():
+            guide = "docs/INSTALL_FA.md" if package_type == "full" else release.UPGRADE_GUIDE
+            for path in sorted(release.RECOVERY_GUIDES | {guide}):
+                release.check_guide_links(files, path)
+            print(f"PASS {package_type.upper()} recovery guides and packaged relative links")
         if package_type == "update":
             check_upgrade_guide(files)
             print("PASS packaged UPDATE documentation includes the test label and has no missing relative links")

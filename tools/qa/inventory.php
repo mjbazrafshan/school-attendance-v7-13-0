@@ -43,6 +43,12 @@ $tests['sec002_export_http'] = [
     'file' => 'tests/sec002_export_http.php', 'database' => true,
     'extensions' => ['zip', 'mbstring'], 'timeout' => 120,
 ];
+foreach (['ops002_transfer', 'ops002_recovery_http'] as $name) {
+    $tests[$name] = [
+        'file' => "tests/$name.php", 'database' => true,
+        'extensions' => ['openssl', 'zlib', 'pcntl', 'posix'], 'timeout' => 180,
+    ];
+}
 foreach ($smokes as $name) {
     $tests[$name] = [
         'file' => 'tests/stab001_installation.php', 'source' => "tests/$name.php",
@@ -51,7 +57,7 @@ foreach ($smokes as $name) {
 }
 
 $quick = [...$offline, 'lint', 'runner-self-test', 'release-builder'];
-$integration = ['stab001_installation', 'sec001_personnel', 'sec001_r1', 'data001_personnel', 'sec002_export_http'];
+$integration = ['stab001_installation', 'sec001_personnel', 'sec001_r1', 'data001_personnel', 'sec002_export_http', 'ops002_transfer', 'ops002_recovery_http'];
 return [$tests, [
     'quick' => $quick,
     'integration' => $integration,

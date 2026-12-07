@@ -15,6 +15,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/csv_export.php';
 
 const TRANSFER_FORMAT = 'forsat-school-database-v1';
+const TRANSFER_SCHEMA_FINGERPRINT_VERSION = 2;
 const TRANSFER_MAGIC = "FORSATBK1"; // ۹ بایت شناسایی قالب؛ شامل هیچ کلید مخفی نیست.
 const TRANSFER_MAX_PLAIN_BYTES = 20 * 1024 * 1024; // محدودیت مناسب هاست اشتراکی
 const TRANSFER_MAX_UPLOAD_BYTES = 24 * 1024 * 1024;
@@ -152,7 +153,7 @@ function transfer_scope_sql(string $table,array $columns,int $yearId,int $classI
 }
 
 /** متادیتای ساختار برای تشخیص تغییر ستون، کلید، ایندکس یا رابطه از زمان بکاپ. */
-function transfer_schema_fingerprint(PDO $pdo): string
+function transfer_schema_metadata(PDO $pdo): array
 {
     $data=[];
     foreach ([
@@ -161,7 +162,55 @@ function transfer_schema_fingerprint(PDO $pdo): string
         "SELECT TABLE_NAME,INDEX_NAME,COLUMN_NAME,NON_UNIQUE,SEQ_IN_INDEX,SUB_PART FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX",
         "SELECT TABLE_NAME,CONSTRAINT_NAME,COLUMN_NAME,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME,ORDINAL_POSITION FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,CONSTRAINT_NAME,ORDINAL_POSITION"
     ] as $query) $data[]=$pdo->query($query)->fetchAll(PDO::FETCH_ASSOC);
-    return hash('sha256',json_encode($data,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR));
+    return $data;
+}
+
+/** Preserve the historical digest exactly for qualification on a trusted isolated source. */
+function transfer_legacy_schema_fingerprint(PDO $pdo): string
+{
+    return hash('sha256', json_encode(transfer_schema_metadata($pdo), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+}
+
+function transfer_schema_fingerprint(PDO $pdo): string
+{
+    $data = transfer_schema_metadata($pdo);
+    $keys = $pdo->query("SELECT k.TABLE_NAME,k.CONSTRAINT_NAME,k.ORDINAL_POSITION,k.COLUMN_NAME,
+        CASE WHEN k.REFERENCED_TABLE_SCHEMA=k.TABLE_SCHEMA THEN NULL ELSE k.REFERENCED_TABLE_SCHEMA END AS EXTERNAL_SCHEMA,
+        k.REFERENCED_TABLE_NAME,k.REFERENCED_COLUMN_NAME,k.POSITION_IN_UNIQUE_CONSTRAINT,r.DELETE_RULE,r.UPDATE_RULE
+        FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
+        LEFT JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS r
+            ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME
+            AND r.TABLE_NAME=k.TABLE_NAME
+        WHERE k.TABLE_SCHEMA=DATABASE() AND k.REFERENCED_TABLE_NAME IS NOT NULL")->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($keys as $key) {
+        if ($key['DELETE_RULE'] === null || $key['UPDATE_RULE'] === null) {
+            throw new RuntimeException('فرادادهٔ قواعد کلید خارجی در دسترس نیست؛ سازگاری ساختار قابل احراز نیست.');
+        }
+    }
+    usort($keys, static fn(array $a, array $b): int =>
+        strcmp($a['TABLE_NAME'], $b['TABLE_NAME']) ?: strcmp($a['CONSTRAINT_NAME'], $b['CONSTRAINT_NAME'])
+        ?: ((int)$a['ORDINAL_POSITION'] <=> (int)$b['ORDINAL_POSITION']));
+    $data[] = $keys;
+    return hash('sha256', json_encode($data, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+}
+
+/** Qualify an authenticated legacy payload on the isolated original schema, never the web restore target. */
+function transfer_qualify_legacy_snapshot(PDO $source, array $snapshot, string $trustedSourceFingerprint): array
+{
+    if (PHP_SAPI !== 'cli' || array_key_exists('schema_fingerprint_version', $snapshot)
+        || !preg_match('/\A[a-f0-9]{64}\z/', $trustedSourceFingerprint)) {
+        throw new RuntimeException('احراز بکاپ قدیمی به مدرک معتبر اسکیمای مبدأ و اجرای خصوصی CLI نیاز دارد.');
+    }
+    $legacy = $snapshot['schema_hash'] ?? null;
+    $current = transfer_schema_fingerprint($source);
+    if (!is_string($legacy) || !hash_equals($current, $trustedSourceFingerprint)
+        || !hash_equals(transfer_legacy_schema_fingerprint($source), $legacy)) {
+        throw new RuntimeException('مدرک اسکیمای مبدأ با بکاپ قدیمی سازگار نیست.');
+    }
+    $snapshot['schema_fingerprint_version'] = TRANSFER_SCHEMA_FINGERPRINT_VERSION;
+    $snapshot['schema_hash'] = $current;
+    transfer_validate_snapshot($source, $snapshot);
+    return $snapshot;
 }
 
 /** قبل از بازیابی کامل همه جدول‌ها باید InnoDB باشند تا ROLLBACK واقعی داشته باشیم. */
@@ -174,31 +223,98 @@ function transfer_assert_transactional_schema(PDO $pdo): void
     if ($triggers>0) throw new RuntimeException('وجود Trigger نیازمند بررسی فنی جداگانه است؛ بازیابی متوقف شد.');
 }
 
-/** تولید snapshot یکپارچه در یک تراکنش REPEATABLE READ؛ تمام جداول و ستون‌ها را نگه می‌دارد. */
+/** Bound browser memory use before building additional in-memory representations. */
+function transfer_require_memory(int $bytes): void
+{
+    $configured = trim((string)ini_get('memory_limit'));
+    if ($configured === '-1') return;
+    if (!preg_match('/^([0-9]+)([KMG]?)$/iD', $configured, $parts)) {
+        throw new RuntimeException('سقف حافظه هاست برای پشتیبان‌گیری قابل بررسی نیست.');
+    }
+    $limit = (int)$parts[1] * match (strtoupper($parts[2])) {
+        'K' => 1024, 'M' => 1024 ** 2, 'G' => 1024 ** 3, default => 1,
+    };
+    if (memory_get_usage(true) + $bytes + 8 * 1024 * 1024 > $limit) {
+        throw new RuntimeException('حافظه کافی نیست؛ از ابزار پشتیبان‌گیری سرور استفاده کنید.');
+    }
+}
+
+/**
+ * Reserve recovery headroom above the memory already in use. Count JSON delimiters
+ * conservatively, including any in strings, to cover densely packed PHP arrays.
+ */
+function transfer_require_recovery_budget(string $json, int $archiveBytes): void
+{
+    $plain = strlen($json);
+    $containers = substr_count($json, '[') + substr_count($json, '{');
+    $separators = substr_count($json, ',') + substr_count($json, ':');
+    $decoded = max($plain * 12, $plain * 2 + $containers * 256 + $separators * 64);
+    transfer_require_memory($decoded + TRANSFER_MAX_PLAIN_BYTES + $archiveBytes * 3);
+}
+
+function transfer_assert_serializable_schema(PDO $pdo): void
+{
+    $unsupported = $pdo->query("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS c
+        JOIN INFORMATION_SCHEMA.TABLES t USING (TABLE_SCHEMA,TABLE_NAME)
+        WHERE c.TABLE_SCHEMA=DATABASE() AND t.TABLE_TYPE='BASE TABLE' AND
+        (c.DATA_TYPE IN ('binary','varbinary','tinyblob','blob','mediumblob','longblob','bit',
+            'geometry','point','linestring','polygon','multipoint','multilinestring','multipolygon','geometrycollection',
+            'float','double','real') OR COALESCE(c.GENERATION_EXPRESSION,'')<>'')")->fetchColumn();
+    if ((int)$unsupported !== 0) throw new RuntimeException('ساختار دیتابیس نوع داده‌ای دارد که قالب پشتیبان مرورگری پشتیبانی نمی‌کند.');
+}
+
 function transfer_snapshot(PDO $pdo): array
 {
     transfer_assert_transactional_schema($pdo);
+    transfer_assert_serializable_schema($pdo);
+    if ($pdo->inTransaction()) throw new RuntimeException('اتصال برای تهیه پشتیبان آماده نیست.');
+    $buffered = $pdo->getAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY);
     $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     $pdo->beginTransaction();
     try {
-        $fingerprint=transfer_schema_fingerprint($pdo);
-        $tables=transfer_tables($pdo);
-        $snapshot=['format'=>TRANSFER_FORMAT,'created_at'=>gmdate('c'),'schema_hash'=>$fingerprint,'tables'=>[]];
-        $sum=0;
-        foreach($tables as $table) {
-            $columns=transfer_columns($pdo,$table);
-            $stmt=$pdo->query('SELECT * FROM '.transfer_identifier($table));
-            $rows=[];
-            while ($row=$stmt->fetch(PDO::FETCH_ASSOC)) {
-                $rows[]=array_values($row);$sum++;
-                if ($sum>250000) throw new RuntimeException('تعداد ردیف‌ها بیشتر از ظرفیت بکاپ مرورگری است. از پشتیبان‌گیری سرور استفاده کنید.');
+        $fingerprint = transfer_schema_fingerprint($pdo);
+        $tables = transfer_tables($pdo);
+        $snapshot = ['format'=>TRANSFER_FORMAT,'created_at'=>gmdate('c'),'schema_fingerprint_version'=>TRANSFER_SCHEMA_FINGERPRINT_VERSION,'schema_hash'=>$fingerprint,'tables'=>[]];
+        $sum = 0;
+        $encodedBytes = 0;
+        foreach ($tables as $table) {
+            $columns = transfer_columns($pdo, $table);
+            // Bound even the largest single row before the driver materializes it.
+            $lengths = array_map(static fn(string $column): string =>
+                'COALESCE(OCTET_LENGTH(' . transfer_identifier($column) . '),0)', $columns);
+            $rowBytes = (int)$pdo->query('SELECT MAX(' . implode('+', $lengths) . ') FROM '
+                . transfer_identifier($table))->fetchColumn();
+            if ($rowBytes > TRANSFER_MAX_PLAIN_BYTES) {
+                throw new RuntimeException('اندازه یک ردیف از ظرفیت بکاپ مرورگری بیشتر است.');
             }
-            $snapshot['tables'][$table]=['columns'=>$columns,'rows'=>$rows];
+            transfer_require_memory($rowBytes * 8 + $encodedBytes * 3);
+            $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, false);
+            $statement = null;
+            $rows = [];
+            try {
+                $selection = implode(',', array_map('transfer_identifier', $columns));
+                $statement = $pdo->query('SELECT ' . $selection . ' FROM ' . transfer_identifier($table));
+                while (($row = $statement->fetch(PDO::FETCH_NUM)) !== false) {
+                    $encodedBytes += strlen(json_encode($row, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)) + 1;
+                    if (++$sum > 250000 || $encodedBytes > TRANSFER_MAX_PLAIN_BYTES) {
+                        throw new RuntimeException('حجم اطلاعات بیشتر از ظرفیت بکاپ مرورگری است. از پشتیبان‌گیری سرور استفاده کنید.');
+                    }
+                    transfer_require_memory($encodedBytes * 3);
+                    $rows[] = $row;
+                }
+            } finally {
+                if ($statement !== null) $statement->closeCursor();
+                $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, $buffered);
+            }
+            $snapshot['tables'][$table] = ['columns'=>$columns,'rows'=>$rows];
         }
-        $snapshot['total_rows']=$sum;
+        $snapshot['total_rows'] = $sum;
         $pdo->commit();
         return $snapshot;
-    }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();throw $e;}
+    } catch (Throwable $failure) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $failure;
+    }
 }
 
 /** رمزگذاری با AES-256-GCM؛ متن و کلید از روی فایل به‌تنهایی بازیابی نمی‌شوند. */
@@ -206,8 +322,10 @@ function transfer_encrypt(array $snapshot,string $password): string
 {
     if (strlen($password)<12) throw new RuntimeException('گذرواژه بکاپ باید حداقل ۱۲ نویسه باشد.');
     if (!function_exists('openssl_encrypt') || !function_exists('gzencode')) throw new RuntimeException('افزونه OpenSSL و Zlib روی هاست لازم است.');
-    $plaintext=json_encode($snapshot,JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE|JSON_THROW_ON_ERROR);
+    transfer_require_memory(TRANSFER_MAX_PLAIN_BYTES);
+    $plaintext=json_encode($snapshot,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
     if (strlen($plaintext)>TRANSFER_MAX_PLAIN_BYTES) throw new RuntimeException('حجم اطلاعات برای بکاپ از داخل مرورگر بیشتر از حد مجاز است؛ از پشتیبان MySQL هاست استفاده کنید.');
+    transfer_require_memory(strlen($plaintext) * 3);
     $compressed=gzencode($plaintext,6);
     if ($compressed===false) throw new RuntimeException('فشرده‌سازی بکاپ ناموفق بود.');
     $salt=random_bytes(16);$iv=random_bytes(12);
@@ -215,6 +333,11 @@ function transfer_encrypt(array $snapshot,string $password): string
     $tag='';
     $cipher=openssl_encrypt($compressed,'aes-256-gcm',$key,OPENSSL_RAW_DATA,$iv,$tag,TRANSFER_MAGIC,16);
     if($cipher===false || strlen($tag)!==16) throw new RuntimeException('رمزگذاری بکاپ ناموفق بود.');
+    $archiveBytes = 53 + strlen($cipher);
+    if ($archiveBytes > TRANSFER_MAX_UPLOAD_BYTES) {
+        throw new RuntimeException('حجم فایل رمزگذاری‌شده بیشتر از سقف مرورگر است؛ از ابزار پشتیبان‌گیری سرور استفاده کنید.');
+    }
+    transfer_require_recovery_budget($plaintext, $archiveBytes);
     return TRANSFER_MAGIC.$salt.$iv.$tag.$cipher;
 }
 
@@ -224,14 +347,17 @@ function transfer_decrypt(string $bytes,string $password): array
     if(strlen($bytes)<54 || strlen($bytes)>TRANSFER_MAX_UPLOAD_BYTES)throw new RuntimeException('حجم یا قالب فایل بکاپ معتبر نیست.');
     if(substr($bytes,0,9)!==TRANSFER_MAGIC) throw new RuntimeException('فرمت فایل بکاپ با نسخه سامانه سازگار نیست.');
     if (!function_exists('openssl_decrypt') || !function_exists('gzdecode')) throw new RuntimeException('افزونه OpenSSL و Zlib روی هاست لازم است.');
+    transfer_require_memory(strlen($bytes) * 3 + TRANSFER_MAX_PLAIN_BYTES);
     $salt=substr($bytes,9,16);$iv=substr($bytes,25,12);$tag=substr($bytes,37,16);$cipher=substr($bytes,53);
     $key=hash_pbkdf2('sha256',$password,$salt,300000,32,true);
     $compressed=openssl_decrypt($cipher,'aes-256-gcm',$key,OPENSSL_RAW_DATA,$iv,$tag,TRANSFER_MAGIC);
     if($compressed===false)throw new RuntimeException('گذرواژه اشتباه است یا فایل دست‌کاری/خراب شده است.');
     // gzdecode پیش از تخصیص آرایه، اندازه خروجی را محدود می‌کند.
-    $json=gzdecode($compressed,TRANSFER_MAX_PLAIN_BYTES+1);
+    transfer_require_memory(TRANSFER_MAX_PLAIN_BYTES);
+    $json=@gzdecode($compressed,TRANSFER_MAX_PLAIN_BYTES+1);
     if($json===false || strlen($json)>TRANSFER_MAX_PLAIN_BYTES)throw new RuntimeException('داده فشرده نامعتبر یا بیش از حد مجاز است.');
-    $snapshot=json_decode($json,true,512,JSON_THROW_ON_ERROR);
+    transfer_require_recovery_budget($json, strlen($bytes));
+    $snapshot=json_decode($json,true,512,JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
     if(!is_array($snapshot) || ($snapshot['format']??null)!==TRANSFER_FORMAT || !is_array($snapshot['tables']??null)) throw new RuntimeException('ساختار داخلی بکاپ معتبر نیست.');
     return $snapshot;
 }
@@ -239,8 +365,21 @@ function transfer_decrypt(string $bytes,string $password): array
 /** بررسی جامع محتوا و ساختار پیش از کوچک‌ترین تغییر در دیتابیس. */
 function transfer_validate_snapshot(PDO $pdo,array $snapshot): array
 {
+    if (($snapshot['format'] ?? null) !== TRANSFER_FORMAT || !is_array($snapshot['tables'] ?? null)
+        || !is_string($snapshot['created_at'] ?? null) || !is_int($snapshot['total_rows'] ?? null)
+        || !is_string($snapshot['schema_hash'] ?? null)) {
+        throw new RuntimeException('ساختار داخلی بکاپ معتبر نیست.');
+    }
+    if (!array_key_exists('schema_fingerprint_version', $snapshot)) {
+        throw new RuntimeException('بکاپ قدیمی باز شد، اما قواعد کلید خارجی مبدأ قابل احراز نیست. راهنمای پشتیبان و بازیابی را برای احراز آفلاین دنبال کنید.');
+    }
+    if ($snapshot['schema_fingerprint_version'] !== TRANSFER_SCHEMA_FINGERPRINT_VERSION
+        || !preg_match('/\A[a-f0-9]{64}\z/', $snapshot['schema_hash'])) {
+        throw new RuntimeException('نسخه یا مقدار اثرانگشت ساختار بکاپ پشتیبانی نمی‌شود.');
+    }
     transfer_assert_transactional_schema($pdo);
-    if (!hash_equals(transfer_schema_fingerprint($pdo),(string)($snapshot['schema_hash']??''))) {
+    transfer_assert_serializable_schema($pdo);
+    if (!hash_equals(transfer_schema_fingerprint($pdo), $snapshot['schema_hash'])) {
         throw new RuntimeException('ساختار دیتابیس با زمان تهیه بکاپ یکسان نیست. ابتدا نسخه نرم‌افزار و مهاجرت‌ها را یکسان کنید.');
     }
     $tables=transfer_tables($pdo);
@@ -249,17 +388,17 @@ function transfer_validate_snapshot(PDO $pdo,array $snapshot): array
     $total=0;
     foreach($tables as $table) {
         $info=$snapshot['tables'][$table];
-        if(!is_array($info) || !is_array($info['columns']??null) || !is_array($info['rows']??null)) throw new RuntimeException('محتوای جدول نامعتبر: '.$table);
+        if(!is_array($info) || !is_array($info['columns']??null) || !is_array($info['rows']??null) || !array_is_list($info['rows'])) throw new RuntimeException('محتوای جدول نامعتبر: '.$table);
         if($info['columns']!==transfer_columns($pdo,$table)) throw new RuntimeException('ساختار ستون‌ها برای '.$table.' یکسان نیست.');
         $count=count($info['columns']);
         foreach($info['rows'] as $row) {
             if(!is_array($row) || !array_is_list($row) || count($row)!==$count)throw new RuntimeException('ردیف نامعتبر در بکاپ: '.$table);
-            foreach($row as $value) if(!is_null($value) && !is_scalar($value))throw new RuntimeException('مقدار نامعتبر در بکاپ: '.$table);
+            foreach($row as $value) if(!is_null($value) && !is_int($value) && (!is_string($value) || preg_match('//u', $value) !== 1))throw new RuntimeException('مقدار نامعتبر در بکاپ: '.$table);
         }
         $total+=count($info['rows']);
         if($total>250000)throw new RuntimeException('حجم بکاپ برای بازیابی مرورگری بیش از حد مجاز است.');
     }
-    if($total!==(int)($snapshot['total_rows']??-1))throw new RuntimeException('تعداد ردیف‌های بکاپ سازگار نیست.');
+    if($total!==$snapshot['total_rows'])throw new RuntimeException('تعداد ردیف‌های بکاپ سازگار نیست.');
     return ['table_count'=>count($tables),'row_count'=>$total];
 }
 
@@ -284,18 +423,40 @@ function transfer_assert_foreign_keys(PDO $pdo): void
     }
 }
 
-/** جایگزینی کامل داده‌ها تحت تراکنش؛ DDL و DROP/TRUNCATE اجرا نمی‌شود. */
+final class TransferRecoveryState extends RuntimeException
+{
+    public function __construct(public readonly string $outcome)
+    {
+        parent::__construct('وضعیت بازیابی یا پاک‌سازی اتصال به بررسی مسئول سامانه نیاز دارد.');
+    }
+}
+
+/** Call with exclusive application maintenance already held. */
 function transfer_restore(PDO $pdo,array $snapshot,string $actorUsername,string $fileHash): array
 {
-    $info=transfer_validate_snapshot($pdo,$snapshot);
-    // قفل مشورتی فقط از اجرای دو بازیابی هم‌زمان جلوگیری می‌کند.
+    if ($pdo->inTransaction()) throw new RuntimeException('اتصال برای بازیابی آماده نیست.');
     $lockName='forsat_restore_'.substr(hash('sha256',(string)$pdo->query('SELECT DATABASE()')->fetchColumn()),0,20);
-    $lk=$pdo->prepare('SELECT GET_LOCK(?, 0)');$lk->execute([$lockName]);
-    if((int)$lk->fetchColumn()!==1)throw new RuntimeException('عملیات بازیابی دیگری در حال اجراست.');
-    $fkChanged=false;
+    $lock = $pdo->prepare('SELECT GET_LOCK(?, 0)');
+    $lock->execute([$lockName]);
+    if ((int)$lock->fetchColumn() !== 1) throw new RuntimeException('عملیات بازیابی دیگری در حال اجراست.');
+
+    $failure = null;
+    $outcome = 'before-transaction';
+    $settings = null;
+    $cleanupFailed = false;
     try {
-        $pdo->beginTransaction();
-        $pdo->exec('SET FOREIGN_KEY_CHECKS=0');$fkChanged=true;
+        $info = transfer_validate_snapshot($pdo, $snapshot);
+        $crossSchema = $pdo->query('SELECT COUNT(*) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+            WHERE REFERENCED_TABLE_SCHEMA IS NOT NULL AND REFERENCED_TABLE_SCHEMA<>TABLE_SCHEMA
+            AND (TABLE_SCHEMA=DATABASE() OR REFERENCED_TABLE_SCHEMA=DATABASE())')->fetchColumn();
+        if ((int)$crossSchema !== 0) throw new RuntimeException('وجود ارتباط بین دیتابیس‌ها نیازمند بازیابی توسط مسئول سرور است.');
+        $settings = $pdo->query('SELECT @@SESSION.foreign_key_checks AS fk, @@SESSION.sql_mode AS mode')->fetch(PDO::FETCH_ASSOC);
+        $modes = array_filter(explode(',', $settings['mode']));
+        $setMode = $pdo->prepare('SET SESSION sql_mode=?');
+        $setMode->execute([implode(',', array_unique([...$modes, 'STRICT_ALL_TABLES', 'NO_AUTO_VALUE_ON_ZERO']))]);
+        if (!$pdo->beginTransaction()) throw new RuntimeException('تراکنش بازیابی آغاز نشد.');
+        $outcome = 'in-transaction';
+        $pdo->exec('SET SESSION FOREIGN_KEY_CHECKS=0');
         // DELETE بر خلاف TRUNCATE در InnoDB قابل بازگشت است.
         foreach(array_keys($snapshot['tables']) as $table)$pdo->exec('DELETE FROM '.transfer_identifier($table));
         foreach($snapshot['tables'] as $table=>$entry) {
@@ -308,6 +469,9 @@ function transfer_restore(PDO $pdo,array $snapshot,string $actorUsername,string 
                     $stmt->bindValue($i+1,$value,$type);
                 }
                 $stmt->execute();
+                if ((int)$pdo->query('SHOW COUNT(*) WARNINGS')->fetchColumn() !== 0) {
+                    throw new RuntimeException('دیتابیس مقدار یک ردیف را بدون تغییر نمی‌پذیرد.');
+                }
             }
         }
         transfer_assert_foreign_keys($pdo);
@@ -331,13 +495,48 @@ function transfer_restore(PDO $pdo,array $snapshot,string $actorUsername,string 
         if($u->rowCount()!==1)throw new RuntimeException('جدول ابطال نشست‌ها ناقص است.');
         $event=$pdo->prepare('INSERT INTO data_transfer_events (event_type,actor_username,file_sha256,table_count,row_count,notes) VALUES (?,?,?,?,?,?)');
         $event->execute(['restore',$actorUsername,$fileHash,$info['table_count'],$info['row_count'],'Full overwrite; all previous login sessions revoked']);
-        $pdo->commit();
-        return $info;
-    }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();throw $e;}
-    finally {
-        if($fkChanged)$pdo->exec('SET FOREIGN_KEY_CHECKS=1');
-        $rel=$pdo->prepare('SELECT RELEASE_LOCK(?)');$rel->execute([$lockName]);
+        $outcome = 'commit-uncertain';
+        if (!$pdo->commit()) throw new RuntimeException('نتیجه ثبت نهایی مشخص نیست.');
+        $outcome = 'committed';
+    } catch (Throwable $error) {
+        $failure = $error;
+        if ($outcome === 'in-transaction') $outcome = 'rollback-uncertain';
+        if (in_array($outcome, ['rollback-uncertain', 'commit-uncertain'], true)) {
+            try {
+                if ($pdo->inTransaction() && $pdo->rollBack() && $outcome === 'rollback-uncertain') {
+                    $outcome = 'rolled-back';
+                }
+            } catch (Throwable) {
+                // Preserve the uncertain outcome even if connection cleanup also fails.
+            }
+        }
+    } finally {
+        if ($settings !== null) {
+            try {
+                $pdo->exec('SET SESSION FOREIGN_KEY_CHECKS=' . (int)$settings['fk']);
+            } catch (Throwable) {
+                $cleanupFailed = true;
+            }
+            try {
+                $setMode = $pdo->prepare('SET SESSION sql_mode=?');
+                $setMode->execute([$settings['mode']]);
+            } catch (Throwable) {
+                $cleanupFailed = true;
+            }
+        }
+        try {
+            $release = $pdo->prepare('SELECT RELEASE_LOCK(?)');
+            $release->execute([$lockName]);
+            if ((int)$release->fetchColumn() !== 1) $cleanupFailed = true;
+        } catch (Throwable) {
+            $cleanupFailed = true;
+        }
     }
+    if ($cleanupFailed || in_array($outcome, ['rollback-uncertain', 'commit-uncertain'], true)) {
+        throw new TransferRecoveryState($outcome);
+    }
+    if ($failure !== null) throw $failure;
+    return $info;
 }
 
 /** ثبت تاریخچه عملیات، بدون ذخیره محتوای بکاپ یا گذرواژه‌ها. */

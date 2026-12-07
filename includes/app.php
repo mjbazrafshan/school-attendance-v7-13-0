@@ -14,18 +14,16 @@ declare(strict_types=1);
 date_default_timezone_set('Asia/Tehran');
 
 $config = require __DIR__ . '/../config/config.php';
-// نسخهٔ ۷.۱۰: در بازگردانی کامل دیتابیس، ورود درخواست‌های جدید تا پایان عملیات متوقف می‌شود.
-// فایل وضعیت در پوشهٔ موقت سیستم و خارج از DocumentRoot قرار دارد.
-$maintenanceFlag=sys_get_temp_dir().'/forsat_maintenance_'.substr(hash('sha256',realpath(__DIR__.'/..') ?: __DIR__.'/..'),0,20);
-if (is_file($maintenanceFlag)) {
-    $age=time()-(int)@filemtime($maintenanceFlag);
-    if ($age >= 0 && $age < 900) {
-        http_response_code(503);
-        header('Retry-After: 120');
-        header('Content-Type: text/html; charset=utf-8');
-        exit('<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><title>نگهداری سامانه</title><body style="font-family:tahoma;text-align:center;padding:50px"><h2>سامانه موقتاً در حال بازیابی اطلاعات است</h2><p>لطفاً پس از پایان عملیات دوباره وارد شوید.</p></body></html>');
-    }
-    // اگر PHP در میانه کار متوقف شده باشد، پس از ۱۵ دقیقه قفل کهنه را نادیده می‌گیریم.
+require_once __DIR__ . '/recovery_maintenance.php';
+try {
+    $applicationRoot = dirname(__DIR__);
+    $recovery = new RecoveryMaintenance(
+        $applicationRoot, $config['recovery_state_root'] ?? dirname($applicationRoot),
+        (string)($_SERVER['DOCUMENT_ROOT'] ?? '')
+    );
+    $recovery->admit();
+} catch (Throwable $error) {
+    recovery_unavailable();
 }
 define('APP_BASE_URL', rtrim((string)($config['base_url'] ?? ''), '/'));
 require_once __DIR__ . '/version.php';
@@ -200,12 +198,13 @@ function security_current_generation(PDO $pdo): string
     return $value;
 }
 
-function current_user(): ?array
+function current_user(bool $refresh = false): ?array
 {
     static $loaded = false;
     static $user = null;
     global $pdo;
-    if ($loaded) return $user;
+    if ($loaded && !$refresh) return $user;
+    $user = null;
     $loaded = true;
     $id = (int)($_SESSION['user_id'] ?? 0);
     if ($id > 0) {

@@ -63,7 +63,7 @@ QA_PHP_BIN=php8.4 ./tests/qa/r1.sh
 
 آزمون هدفمند Bash به Docker محلی و `rg` نیاز دارد و سرویس مصنوعی خودش را ایجاد و جمع می‌کند. گزینه‌های `cleanup` و `timeout` زیرمجموعهٔ رگرسیون را اجرا می‌کنند.
 
-push فقط روی شاخه‌های صریحاً مصوب در `on.push.branches` اجرا می‌شود. این فهرست شامل `fix/personnel-integrity-a3`، `chore/qa-infrastructure-a4`، `fix/security-export-a5` و `feat/release-builder-a6` است. مقصدهای مصوب PR برابر `chore/qa-infrastructure-a4` و `fix/security-export-a5` هستند. هنگام تصویب شاخهٔ توسعهٔ بعدی، سیاست PR و push را با مورد مناسب در `tests/qa/ci_trigger.py` بازبینی کنید. workflow هم push و هم PR به شاخهٔ پایه را برای بازبینی دو revision متفاوت نگه می‌دارد. [گزارش QA-001-R1](codex/QA-001-R1.md) · [گزارش SEC-002](codex/SEC-002.md)
+push فقط روی شاخه‌های صریحاً مصوب در `on.push.branches` اجرا می‌شود. این فهرست شامل `fix/personnel-integrity-a3`، `chore/qa-infrastructure-a4`، `fix/security-export-a5`، `feat/release-builder-a6` و `fix/backup-recovery-a7` است. مقصدهای مصوب PR برابر `chore/qa-infrastructure-a4`، `fix/security-export-a5` و `feat/release-builder-a6` هستند. هنگام تصویب شاخهٔ توسعهٔ بعدی، سیاست PR و push را با مورد مناسب در `tests/qa/ci_trigger.py` بازبینی کنید. workflow هم push و هم PR به شاخهٔ پایه را برای بازبینی دو revision متفاوت نگه می‌دارد. [گزارش QA-001-R1](codex/QA-001-R1.md) · [گزارش SEC-002](codex/SEC-002.md)
 
 
 ## رگرسیون بسته‌سازی REL-001
@@ -75,3 +75,9 @@ QA_PHP_BIN=php8.4 ./tests/qa/release_rehearsal.sh FULL.zip UPDATE.zip SOURCE_SHA
 ```
 
 این فرمان محیط MariaDB دورریختنی را از launcher موجود می‌گیرد و آزمایش را روی بایت‌های استخراج‌شدهٔ بسته اجرا می‌کند. [راهنمای ساخت](RELEASE_ENGINEERING_FA.md)
+
+آزمون‌های `ops002_transfer` و `ops002_recovery_http` در مجموعهٔ کامل قرار دارند و با launcher دورریختنی اجرا می‌شوند. rehearsal بستهٔ REL در حضور کد OPS-002، شکست UPDATE و بازیابی از checkpoint پس از تخلیهٔ درخواست‌ها را هم می‌آزماید. [عملیات پشتیبان‌گیری](BACKUP_RESTORE_FA.md) · [رویهٔ بازیابی](DISASTER_RECOVERY_FA.md)
+
+رگرسیون OPS-002-R1 زیر همان دو کار اجباری OPS اجرا می‌شود. فرایندهای مستقل سقف‌های حافظه را اعمال می‌کنند. آزمون بسته‌ساز نیز راهنماهای داخل ZIP و پیوندهای نسبی را بررسی می‌کند. شمار کارهای اجباری ۴۲ است.
+
+پیش‌بررسی `sec002_export_http` در مسیر خصوصی fixture، حداقل ۲۸ MiB فضای آزاد و ایجاد، نوشتن، flush و پاک‌سازی فایل شاهد را بررسی می‌کند. این بودجه مختص هم‌زیستی CSV و ZIP و فایل‌های همان آزمون است. در صورت کمبود ظرفیت یا مسیر غیرقابل نوشتن، گزارش JSON نتیجهٔ `BLOCKED` و دلیل ثابت می‌دهد. خطای زیرساخت Docker پیش از شروع آزمون نیز خروج غیرصفر دارد. در شکست assertion انتخاب ستون، رکورد محدود `SEC002_REJECTION` حتی بدون `--verbose` روی stderr می‌آید و هیچ بدنه یا هدر خامی را ثبت نمی‌کند. [شواهد OPS-002-R2](codex/OPS-002-R2.md)

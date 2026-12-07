@@ -26,6 +26,102 @@ function export_http_clean(string $root): bool
     return $entries===['unrelated'] && file_get_contents($root.'/unrelated')==='keep';
 }
 
+final class Sec002ExportRejection extends RuntimeException {}
+final class Sec002StorageBlocked extends RuntimeException {}
+
+function export_http_check_rejection(array $response, string $exportRoot, string $testCase, int $elapsedNs,
+    string $downloadMarker = 'Content-Disposition:'): void
+{
+    [$status, $body, $headers] = $response;
+    $expectedMessage = str_contains($body, 'ستون مجاز نیست');
+    $unexpectedDownload = $downloadMarker === 'application/zip'
+        ? str_contains($headers, $downloadMarker) : stripos($headers, $downloadMarker) !== false;
+    $listing = @scandir($exportRoot);
+    $entries = $listing === false ? [] : array_values(array_diff($listing, ['.', '..']));
+    $sentinel = in_array('unrelated', $entries, true) && @file_get_contents($exportRoot . '/unrelated') === 'keep';
+    $otherEntries = count(array_diff($entries, ['unrelated']));
+    $clean = $listing !== false && $sentinel && $otherEntries === 0;
+    $failed = array_keys(array_filter([
+        'http_status' => $status !== 200,
+        'rejection_message' => !$expectedMessage,
+        'download_header' => $unexpectedDownload,
+        'temporary_resources' => !$clean,
+    ]));
+    if ($failed !== []) {
+        throw new Sec002ExportRejection(sprintf(
+            'SEC002_REJECTION case=%s failed=%s expected_status=200 actual_status=%d message_present=%d download_header_present=%d temp_readable=%d temp_other_entries=%d sentinel_intact=%d duration_ms=%d',
+            $testCase, implode(',', $failed), $status, $expectedMessage, $unexpectedDownload,
+            $listing !== false, $otherEntries, $sentinel, intdiv($elapsedNs, 1000000)
+        ));
+    }
+    stab_check(true, 'server rejects direct selection of ' . $testCase);
+}
+
+function export_http_assert_rejection(SecHttp $manager, string $route, array $form, string $exportRoot,
+    string $testCase, string $downloadMarker = 'Content-Disposition:'): void
+{
+    $started = hrtime(true);
+    try {
+        $response = @$manager->request($route, $form);
+    } catch (RuntimeException) {
+        // A transport or PHP diagnostic remains a failure. Never relay its raw output or request data.
+        $response = [0, '', ''];
+    }
+    export_http_check_rejection($response, $exportRoot, $testCase, hrtime(true) - $started, $downloadMarker);
+}
+
+// The 12 MiB size-limit row or successful stored ZIP can coexist with its CSV.
+// The additional 4 MiB covers the allowlisted webroot, filesystem blocks, sessions and the synthetic server log.
+const SEC002_HTTP_TEMP_BYTES = 28 * 1024 * 1024;
+
+function export_http_storage_preflight(string $directory, ?callable $freeSpace = null): void
+{
+    $measure = $freeSpace ?? 'disk_free_space';
+    $available = @$measure($directory);
+    if ($available === false || $available < SEC002_HTTP_TEMP_BYTES) {
+        throw new Sec002StorageBlocked(sprintf(
+            'SEC002_STORAGE reason=%s available_bytes=%d required_bytes=%d',
+            $available === false ? 'temporary_capacity_unavailable' : 'temporary_storage_insufficient',
+            $available === false ? 0 : (int)$available, SEC002_HTTP_TEMP_BYTES
+        ));
+    }
+    $probe = $directory . '/.sec002-write-probe';
+    $handle = @fopen($probe, 'xb');
+    if ($handle === false) {
+        throw new Sec002StorageBlocked(sprintf(
+            'SEC002_STORAGE reason=temporary_not_writable available_bytes=%d required_bytes=%d',
+            (int)$available, SEC002_HTTP_TEMP_BYTES
+        ));
+    }
+    try {
+        $written = @fwrite($handle, 'qa') === 2 && @fflush($handle);
+    } finally {
+        fclose($handle);
+        $removed = @unlink($probe);
+    }
+    if (!$removed) throw new RuntimeException('Cannot remove SEC-002 temporary preflight probe');
+    if (!$written) {
+        throw new Sec002StorageBlocked(sprintf(
+            'SEC002_STORAGE reason=temporary_not_writable available_bytes=%d required_bytes=%d',
+            (int)$available, SEC002_HTTP_TEMP_BYTES
+        ));
+    }
+    printf("SEC002_STORAGE available_bytes=%d required_bytes=%d writable=1\n",
+        (int)$available, SEC002_HTTP_TEMP_BYTES);
+}
+
+function export_http_exit_diagnostic(Sec002ExportRejection|Sec002StorageBlocked $failure): never
+{
+    $control = @fopen('php://fd/3', 'wb');
+    if ($control === false) {
+        fwrite(STDERR, $failure->getMessage() . "\n");
+    } else {
+        fwrite($control, $failure->getMessage() . "\n");
+        fclose($control);
+    }
+    exit($failure instanceof Sec002StorageBlocked ? 78 : 1);
+}
+
 function export_http_fixtures(PDO $pdo): array
 {
     $admin=sec_user($pdo,'export_admin','admin');
@@ -112,9 +208,7 @@ function export_http_selected(PDO $pdo, SecHttp $manager, string $temporary, arr
         $invalid=$form;
         $invalid['tables'][]='sec002_columns';
         $invalid['columns']['sec002_columns']=['name',$field];
-        [$status,$body,$headers]=$manager->request($route,$invalid);
-        stab_check($status===200 && str_contains($body,'ستون مجاز نیست') && !str_contains($headers,'application/zip')
-            && export_http_clean($exportRoot),'prohibited field rejected after earlier table creation');
+        export_http_assert_rejection($manager,$route,$invalid,$exportRoot,'sec002_columns.' . $field,'application/zip');
     }
     stab_check($manager->request($route.'?plaintext_test=1',$form)[0]===403,'plain HTTP export is denied');
     $withoutToken=$form;
@@ -299,10 +393,7 @@ function export_http_column_policy(PDO $pdo, SecHttp $manager, string $temporary
         foreach ($fields as $field) {
             stab_check(!in_array($field,$shown[$table],true),"selector hides $table.$field");
             $invalid=['_csrf'=>$token,'tables'=>[$table],'columns'=>[$table=>[$field]]];
-            [$status,$body,$headers]=$manager->request($route,$invalid);
-            stab_check($status===200 && str_contains($body,'ستون مجاز نیست')
-                && stripos($headers,'Content-Disposition:')===false
-                && export_http_clean($temporary.'/exports'),"server rejects direct selection of $table.$field");
+            export_http_assert_rejection($manager,$route,$invalid,$temporary.'/exports',$table.'.'.$field);
         }
     }
 
@@ -423,6 +514,7 @@ function export_http_identifiers(PDO $pdo, SecHttp $manager, string $temporary):
 }
 
 if (PHP_SAPI!=='cli') { http_response_code(403); exit(2); }
+if (defined('SEC002_EXPORT_HTTP_HELPERS_ONLY')) return;
 $config=getenv('STAB001_TEST_CONFIG');
 if (!$config || !is_file($config)) throw new RuntimeException('Run this test through the disposable QA launcher');
 $settings=require $config;
@@ -435,10 +527,17 @@ $pdo=new PDO('mysql:host=127.0.0.1;port='.$settings['port'].';charset=utf8mb4',$
 ]);
 $root=dirname(__DIR__);
 $temporary=sys_get_temp_dir().'/sec002_http_'.bin2hex(random_bytes(8));
-if (!mkdir($temporary,0700)) throw new RuntimeException('Cannot create disposable HTTP fixture');
+if (!@mkdir($temporary,0700)) {
+    export_http_exit_diagnostic(new Sec002StorageBlocked(sprintf(
+        'SEC002_STORAGE reason=temporary_directory_unavailable available_bytes=%d required_bytes=%d',
+        (int)@disk_free_space(sys_get_temp_dir()), SEC002_HTTP_TEMP_BYTES
+    )));
+}
 $process=null;
 $created=false;
+$failure=null;
 try {
+    export_http_storage_preflight($temporary);
     $pdo->exec('CREATE DATABASE `'.$database.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
     $created=true;
     $pdo->exec('USE `'.$database.'`');
@@ -465,8 +564,9 @@ try {
     if (file_put_contents($configPath,$configScript)!==strlen($configScript)) {
         throw new RuntimeException('Cannot initialize synthetic connection fault fixture');
     }
-    mkdir($temporary.'/exports',0700);
-    file_put_contents($temporary.'/exports/unrelated','keep');
+    if (!mkdir($temporary.'/exports',0700) || file_put_contents($temporary.'/exports/unrelated','keep')!==4) {
+        throw new RuntimeException('Cannot create private export fixture and sentinel');
+    }
     $router=$temporary.'/router.php';
     file_put_contents($router, '<?php
         if (!isset($_GET["plaintext_test"])) $_SERVER["HTTPS"]="on";
@@ -501,6 +601,8 @@ try {
     stab_check($pdo->query('SELECT COUNT(*) FROM data_transfer_events')->fetchColumn()===4,'each valid ZIP emits exactly one export event');
     export_http_column_policy($pdo,$manager,$temporary);
     stab_check(export_http_clean($temporary.'/exports'),'downloads leave no owned temporary files');
+} catch (Sec002ExportRejection|Sec002StorageBlocked $error) {
+    $failure=$error;
 } finally {
     try {
         if (is_resource($process)) { proc_terminate($process); proc_close($process); }
@@ -509,3 +611,4 @@ try {
         if ($created) $pdo->exec('DROP DATABASE `'.$database.'`');
     }
 }
+if ($failure !== null) export_http_exit_diagnostic($failure);

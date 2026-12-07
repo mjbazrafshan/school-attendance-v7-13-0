@@ -22,7 +22,7 @@ function qa_process(array $command, string $root, array $environment, float $tim
         foreach ($pipes as $fd => $pipe) {
             $chunk = (string) fread($pipe, 8192);
             if ($fd === 3) {
-                $protocol = substr($protocol . $chunk, 0, 100);
+                $protocol = substr($protocol . $chunk, 0, 1024);
             } elseif ($verbose && $chunk !== '') {
                 fwrite(STDERR, $chunk);
             }
@@ -72,14 +72,35 @@ function qa_process(array $command, string $root, array $environment, float $tim
     if ($exit === null && $reason === null && !$status['signaled'] && $closed >= 0) {
         $exit = $closed;
     }
+    // Only relay the bounded, field-allowlisted diagnostic records. Worker stdout
+    // and stderr may contain request details and remain subject to the verbose policy.
+    $diagnostic = null;
+    $storageReason = null;
+    if ($exit === 78 && preg_match(
+        '/\Asession\n(SEC002_STORAGE reason=(temporary_(?:directory_unavailable|capacity_unavailable|not_writable|storage_insufficient)) available_bytes=[0-9]+ required_bytes=[0-9]+)\n\z/',
+        $protocol, $matches
+    )) {
+        [, $diagnostic, $storageReason] = $matches;
+    } elseif ($exit === 1 && preg_match(
+        '/\Asession\n(SEC002_REJECTION case=[a-z0-9_]+\.[a-z0-9_]+ '
+        . 'failed=(?:http_status|rejection_message|download_header|temporary_resources)'
+        . '(?:,(?:http_status|rejection_message|download_header|temporary_resources)){0,3} '
+        . 'expected_status=200 actual_status=[0-9]{1,3} message_present=[01] download_header_present=[01] '
+        . 'temp_readable=[01] temp_other_entries=[0-9]+ sentinel_intact=[01] duration_ms=[0-9]+)\n\z/',
+        $protocol, $matches
+    )) {
+        $diagnostic = $matches[1];
+    }
+
     [$result, $reason] = match (true) {
         $reason !== null => ['FAIL', $reason],
         $status['signaled'] => ['FAIL', 'child_signal'],
         !str_starts_with($protocol, "session\n") => ['FAIL', 'worker_start_failed'],
+        $storageReason !== null => ['BLOCKED', $storageReason],
         $exit === 77 => ['SKIP', 'child_skip'],
         $exit !== 0 => ['FAIL', 'child_exit'],
         $protocol !== "session\ncomplete\n" => ['FAIL', 'missing_completion'],
         default => ['PASS', null],
     };
-    return [$result, $reason, $exit, hrtime(true) - $started];
+    return [$result, $reason, $exit, hrtime(true) - $started, $diagnostic];
 }

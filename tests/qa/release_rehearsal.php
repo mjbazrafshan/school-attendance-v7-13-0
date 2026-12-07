@@ -247,6 +247,11 @@ try {
             });
             rel_check_student_portal($installed, $work, $password);
 
+            if (is_file("$work/update/includes/recovery_maintenance.php")) {
+                require_once __DIR__ . '/ops002_failed_update.php';
+                ops_failed_update($pdo, $installed, $work, $password);
+            }
+
             $beforeRows = rel_rows($pdo);
             $beforeStudentAccounts = rel_student_accounts($pdo);
             stab_check(count($beforeStudentAccounts) === 3 &&

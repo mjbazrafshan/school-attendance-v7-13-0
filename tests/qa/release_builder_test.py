@@ -150,6 +150,45 @@ class Packaging(TestCase):
             self.assertEqual(installed[name], value)
         self.assertIn("admin/obsolete.php", installed)
 
+    def test_required_recovery_guides_in_full_and_update(self):
+        backup = "docs/BACKUP_RESTORE_FA.md"
+        disaster = "docs/DISASTER_RECOVERY_FA.md"
+        backup_contents = b"[Disaster recovery](DISASTER_RECOVERY_FA.md)\n"
+        disaster_contents = b"[Backup and recovery](BACKUP_RESTORE_FA.md)\n"
+        setup = (
+            ("100644", "docs/INSTALL_FA.md", b"[Backup](BACKUP_RESTORE_FA.md)\n"),
+            ("100644", "docs/UPGRADE_FA.md", b"[Disaster recovery](DISASTER_RECOVERY_FA.md)\n"),
+        )
+        tree = self.candidate("100644", backup, backup_contents, ("100644", disaster, disaster_contents), *setup)
+        for kind in ("full", "update"):
+            archive, _ = self.build(kind, tree=tree)
+            with zipfile.ZipFile(archive) as bundle:
+                self.assertIn(backup, bundle.namelist(), "required backup guide missing from actual ZIP")
+                self.assertIn(disaster, bundle.namelist(), "required disaster guide missing from actual ZIP")
+                files = {path: bundle.read(path) for path in bundle.namelist()}
+            manifest = json.loads(files["PACKAGE-MANIFEST.json"])["files"]
+            for name, content in ((backup, backup_contents), (disaster, disaster_contents)):
+                self.assertEqual(files[name], content)
+                self.assertEqual(manifest[name]["sha256"], release.sha(content))
+                incomplete = self.temporary() / "missing-guide.zip"
+                incomplete.write_bytes(release.zip_bytes({path: value for path, value in files.items() if path != name}))
+                code, _, error = self.cli("validate", kind, base=self.base if kind == "update" else None,
+                    extra=("--candidate-tree", tree, "--archive", str(incomplete)))
+                self.assertEqual(code, 2)
+                self.assertIn("Archive inventory", error)
+            for remaining, content, omitted in ((backup, backup_contents, disaster), (disaster, disaster_contents, backup)):
+                missing_tree = self.candidate("100644", remaining, content, *setup)
+                code, _, error = self.cli("inventory", kind, base=self.base if kind == "update" else None,
+                    extra=("--candidate-tree", missing_tree))
+                self.assertEqual(code, 2)
+                self.assertIn(omitted, error)
+            broken = self.candidate("100644", backup, b"[Missing](MISSING.md)\n",
+                                    ("100644", disaster, disaster_contents), *setup)
+            code, _, error = self.cli("inventory", kind, base=self.base if kind == "update" else None,
+                extra=("--candidate-tree", broken))
+            self.assertEqual(code, 2)
+            self.assertIn("docs/MISSING.md", error)
+
     def test_invalid_revisions_and_version(self):
         for kwargs in ({"source": "HEAD"}, {"source": "f" * 40}, {"version": "7.12.0"}):
             self.assertEqual(self.cli("inventory", **kwargs)[0], 2)

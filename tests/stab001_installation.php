@@ -98,6 +98,7 @@ function stab_webroot_files(): array
     return [
         'create_admin.php', 'login.php', 'index.php', 'teacher/password.php',
         'includes/app.php', 'includes/initial_admin.php', 'includes/version.php',
+        'includes/recovery_maintenance.php', 'includes/export_temp_files.php',
         'includes/personnel_password_service.php',
         'includes/class_labels.php', 'includes/school_profile.php', 'includes/admin_permissions.php',
         'includes/auth_security.php', 'includes/login_captcha.php', 'includes/panel_activation.php',

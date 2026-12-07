@@ -90,10 +90,11 @@ function qa_run(array $tests, string $root, ?string $envDir, callable $interrupt
             }
 
             try {
-                [$status, $reason, $exit, $time] = qa_process(
+                [$status, $reason, $exit, $time, $diagnostic] = qa_process(
                     [PHP_BINARY, __DIR__ . '/child.php', $file, ...($test['args'] ?? [])],
                     $root, $environment, $test['timeout'] ?? 20, $interrupted, $verbose
                 );
+                if ($diagnostic !== null) fwrite(STDERR, $diagnostic . "\n");
                 $results[] = qa_result($id, $test, $status, $reason, $exit, $time);
             } finally {
                 if ($databaseTest && !unlink($configuration)) {

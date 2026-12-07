@@ -10,18 +10,7 @@ final class ExportTempFiles
 
     public function __construct(string $temporaryRoot, array $webRoots)
     {
-        $uid = self::effectiveUid();
-        $parent = self::trustedParent($temporaryRoot, $uid);
-        foreach ($webRoots as $root) {
-            if ($root === '') {
-                continue;
-            }
-            $public = realpath($root);
-            if ($public === false || str_starts_with(rtrim($parent, '/') . '/', rtrim($public, '/') . '/')) {
-                throw new RuntimeException('Export temporary storage must be outside the webroot');
-            }
-        }
-
+        [$parent, $uid] = self::privateLocation($temporaryRoot, $webRoots);
         $this->directory = rtrim($parent, '/') . '/school-export-' . bin2hex(random_bytes(16));
         if (!@mkdir($this->directory, 0700)) {
             throw new RuntimeException('Cannot create private export directory');
@@ -32,6 +21,24 @@ final class ExportTempFiles
             throw new RuntimeException('Cannot establish private export directory');
         }
         $this->directoryIdentity = self::identity($stat);
+    }
+
+    /** Shared ownership and webroot policy for private, application-owned storage. */
+    public static function privateLocation(string $path, array $webRoots): array
+    {
+        $uid = self::effectiveUid();
+        $parent = self::trustedParent($path, $uid);
+        foreach ($webRoots as $root) {
+            if ($root === '') {
+                continue;
+            }
+            $public = realpath($root);
+            if ($public === false || str_starts_with(rtrim($parent, '/') . '/', rtrim($public, '/') . '/')) {
+                throw new RuntimeException('Export temporary storage must be outside the webroot');
+            }
+        }
+
+        return [$parent, $uid];
     }
 
     private static function effectiveUid(): int

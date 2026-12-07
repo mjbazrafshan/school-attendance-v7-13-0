@@ -14,6 +14,7 @@ import re
 import stat
 import subprocess
 import sys
+from urllib.parse import unquote, urlsplit
 import zipfile
 import zlib
 
@@ -31,6 +32,7 @@ TOTAL_LIMIT = 128 * 1024 * 1024
 PROTECTIONS = {".htaccess", "includes/.htaccess", "config/.htaccess", "database/.htaccess", "docs/.htaccess"}
 INSTALL = {"create_admin.php", "includes/initial_admin.php", "config/config.example.php", SCHEMA, "docs/INSTALL_FA.md"}
 UPGRADE_GUIDE = "docs/UPGRADE_FA.md"
+RECOVERY_GUIDES = {"docs/BACKUP_RESTORE_FA.md", "docs/DISASTER_RECOVERY_FA.md"}
 DEVELOPMENT_ROOTS = {".github", "deploy", "tests", "tools"}
 PRIVATE_ROOTS = {".git", "backups", "config", "dumps", "logs", "uploads"}
 PRIVATE_NAME = re.compile(
@@ -301,6 +303,16 @@ def migration_policy(source: Source, base: Source, base_commit: str) -> str:
     raise ReleaseError("Changed schema requires explicit owner review")
 
 
+def check_guide_links(files: dict[str, bytes], guide: str) -> None:
+    for link in re.findall(r"\[[^\]\n]+\]\(([^\s)]+)\)", files[guide].decode("utf-8")):
+        destination = urlsplit(link)
+        if destination.scheme or destination.netloc or not destination.path:
+            continue
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(guide), unquote(destination.path)))
+        if path not in files:
+            raise ReleaseError(f"Packaged guide {guide!r} references missing member {path!r}")
+
+
 def package(args) -> tuple[dict, dict[str, bytes]]:
     commit = revision(args.source, "commit")
     tree = args.candidate_tree
@@ -342,6 +354,12 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
         review_protections = sorted(path for path in PROTECTIONS if source.entries.get(path) != base.entries.get(path))
         if UPGRADE_GUIDE in source.entries:
             current[UPGRADE_GUIDE] = payload_file(source, UPGRADE_GUIDE)
+
+    if "includes/recovery_maintenance.php" in source.entries or RECOVERY_GUIDES & source.entries.keys():
+        guide = "docs/INSTALL_FA.md" if args.type == "full" else UPGRADE_GUIDE
+        current.update({path: payload_file(source, path) for path in sorted(RECOVERY_GUIDES | {guide})})
+        for path in sorted(RECOVERY_GUIDES | {guide}):
+            check_guide_links(current, path)
 
     metadata = {
         "format_version": FORMAT, "label": LABEL, "package_type": args.type.upper(),
