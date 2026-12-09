@@ -150,6 +150,24 @@ class Packaging(TestCase):
             self.assertEqual(installed[name], value)
         self.assertIn("admin/obsolete.php", installed)
 
+    def test_finance_policy_doc_in_full_and_update(self):
+        service = "includes/finance_approval_policy.php"
+        allowlist = self.repo / "tools/release/runtime-files.txt"
+        original = allowlist.read_bytes()
+        self.addCleanup(allowlist.write_bytes, original)
+        allowlist.write_bytes(original + b"\n" + service.encode() + b"\n")
+        missing = self.candidate("100644", service, b"<?php // synthetic policy service\n")
+        code, _, error = self.cli("inventory", extra=("--candidate-tree", missing))
+        self.assertEqual(code, 2)
+        self.assertIn(release.FINANCE_GUIDE, error)
+        guide = "# سیاست مالی آزمایشی\n".encode()
+        tree = self.candidate("100644", service, b"<?php // synthetic policy service\n", ("100644", release.FINANCE_GUIDE, guide))
+        for kind in ("full", "update"):
+            archive, report = self.build(kind, tree=tree)
+            self.assertIn(release.FINANCE_GUIDE, report["inventory"])
+            with zipfile.ZipFile(archive) as bundle:
+                self.assertEqual(bundle.read(release.FINANCE_GUIDE), guide)
+
     def test_required_recovery_guides_in_full_and_update(self):
         backup = "docs/BACKUP_RESTORE_FA.md"
         disaster = "docs/DISASTER_RECOVERY_FA.md"

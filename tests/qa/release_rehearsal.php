@@ -152,7 +152,7 @@ function rel_rows(PDO $pdo): array
     $data = [];
     foreach (['school_settings', 'academic_years', 'school_classes', 'students', 'users', 'student_accounts', 'personnel_profiles',
         'personnel_attendance', 'attendance_sessions', 'attendance_records', 'finance_rules',
-        'finance_student_charges', 'finance_installments'] as $table) {
+        'finance_student_charges', 'finance_installments', 'finance_settings', 'finance_audit_events'] as $table) {
         $data[$table] = $pdo->query("SELECT * FROM `$table` ORDER BY 1")->fetchAll(PDO::FETCH_ASSOC);
     }
     return $data;
@@ -210,7 +210,7 @@ try {
 
             $key = bin2hex(random_bytes(32));
             rel_config($full, $settings, $db, $key);
-            rel_with_server($full, $work, function (SecHttp $http) use ($password, $key, $pdo): void {
+            rel_with_server($full, $work, function (SecHttp $http) use ($password, $key, $pdo, $full): void {
                 stab_check($http->request('/create_admin.php?plaintext_test=1')[0] === 403, 'setup requires HTTPS');
                 [$status, $html] = $http->request('/create_admin.php');
                 stab_check($status === 200 && !str_contains($html, $key), 'setup form keeps the private key out of HTML');
@@ -227,6 +227,12 @@ try {
                 rel_expect_page($http, '/admin/import.php', 'templates/personnel_comprehensive_v7_6.xlsx');
                 rel_expect_page($http, '/assets/css/app.css');
                 rel_expect_page($http, '/assets/fonts/vazirmatn-regular.woff2', 'wOF2');
+                if (is_file("$full/admin/finance_charge_review.php")) {
+                    rel_expect_page($http, '/admin/finance_settings.php', 'دومدیر');
+                    rel_expect_page($http, '/admin/finance_charge_review.php', 'بررسی بدهی‌های احتمالی');
+                    stab_check((int)$pdo->query('SELECT enabled FROM finance_settings WHERE id=1')->fetchColumn()===0,
+                        'packaged FULL starts with dual administrators and student visibility disabled');
+                }
                 stab_check((int)$pdo->query('SELECT COUNT(*) FROM user_login_history')->fetchColumn() === 1, 'fresh login is audited');
             });
         } else {
@@ -238,6 +244,8 @@ try {
             rel_config($installed, $settings, $db, '');
             $date = (new DateTimeImmutable('now', new DateTimeZone('Asia/Tehran')))->format('Y-m-d');
             rel_seed($pdo, $password, $date);
+            $withFinancePolicy=is_file("$work/update/admin/finance_charge_review.php");
+            if ($withFinancePolicy) $pdo->exec('UPDATE finance_settings SET enabled=1 WHERE id=1');
             mkdir("$installed/uploads", 0700);
             file_put_contents("$installed/uploads/synthetic.txt", 'Preserve this synthetic upload.');
             file_put_contents("$installed/.htaccess", "\n# Synthetic host override\n", FILE_APPEND);
@@ -290,18 +298,23 @@ try {
             stab_check(rel_rows($pdo) === $beforeRows && stab_definitions($pdo) === $checks,
                 'exact business records and database structure survive UPDATE with no SQL replay');
 
-            rel_with_server($installed, $work, function (SecHttp $http) use ($password, $date): void {
+            rel_with_server($installed, $work, function (SecHttp $http) use ($password, $date, $withFinancePolicy): void {
                 stab_check($http->login('rel_admin', $password), 'existing administrator login survives upgrade');
                 rel_expect_page($http, '/index.php', 'REL Synthetic School');
                 rel_expect_page($http, '/admin/teachers.php', 'rel_teacher');
                 rel_expect_page($http, '/admin/personnel_attendance.php?date=' . $date, 'REL Teacher');
                 rel_expect_page($http, '/admin/reports.php', 'REL Class A');
                 rel_expect_page($http, '/admin/finance_reports.php', '0007');
+                if ($withFinancePolicy) {
+                    rel_expect_page($http, '/admin/finance_settings.php', 'دومدیر');
+                    rel_expect_page($http, '/admin/finance_charge_review.php?year_id=1', 'تعرفه قبلاً اعمال شده');
+                }
                 [$status, $csv, $headers] = $http->request('/admin/finance_reports.php?format=csv');
                 stab_check($status === 200 && str_contains($headers, 'text/csv') &&
                     str_contains($csv, '0007') && str_contains($csv, '123456'), 'SEC-002 financial CSV preserves identifier and amount');
             });
             rel_check_student_portal($installed, $work, $password);
+            if ($withFinancePolicy) stab_check((int)$pdo->query('SELECT enabled FROM finance_settings WHERE id=1')->fetchColumn()===1, 'packaged UPDATE preserves enabled finance visibility');
             stab_check(rel_rows($pdo) === $beforeRows, 'school, student, personnel, attendance and financial data remain intact after HTTP checks');
         }
         printf("PASS %s rehearsal in %.2f seconds\n", strtoupper($phase), (hrtime(true) - $started) / 1e9);

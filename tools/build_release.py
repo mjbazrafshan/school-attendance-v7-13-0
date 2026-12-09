@@ -32,6 +32,7 @@ TOTAL_LIMIT = 128 * 1024 * 1024
 PROTECTIONS = {".htaccess", "includes/.htaccess", "config/.htaccess", "database/.htaccess", "docs/.htaccess"}
 INSTALL = {"create_admin.php", "includes/initial_admin.php", "config/config.example.php", SCHEMA, "docs/INSTALL_FA.md"}
 UPGRADE_GUIDE = "docs/UPGRADE_FA.md"
+FINANCE_GUIDE = "docs/FINANCIAL_POLICY_FA.md"
 RECOVERY_GUIDES = {"docs/BACKUP_RESTORE_FA.md", "docs/DISASTER_RECOVERY_FA.md"}
 DEVELOPMENT_ROOTS = {".github", "deploy", "tests", "tools"}
 PRIVATE_ROOTS = {".git", "backups", "config", "dumps", "logs", "uploads"}
@@ -354,6 +355,10 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
         review_protections = sorted(path for path in PROTECTIONS if source.entries.get(path) != base.entries.get(path))
         if UPGRADE_GUIDE in source.entries:
             current[UPGRADE_GUIDE] = payload_file(source, UPGRADE_GUIDE)
+
+    if "includes/finance_approval_policy.php" in source.entries:
+        current[FINANCE_GUIDE] = payload_file(source, FINANCE_GUIDE)
+        check_guide_links(current, FINANCE_GUIDE)
 
     if "includes/recovery_maintenance.php" in source.entries or RECOVERY_GUIDES & source.entries.keys():
         guide = "docs/INSTALL_FA.md" if args.type == "full" else UPGRADE_GUIDE

@@ -67,3 +67,7 @@ STAB001_TEST_CONFIG=/private/test/config.php php tests/stab001_installation.php
 ```
 
 اگر اجرای PHP به wrapper اختصاصی نیاز دارد، مسیر آن را در `STAB001_PHP_BIN` بدهید. تست HTTP یک کپی موقت برنامه با تنظیمات ساختگی و شبیه‌سازی trusted TLS terminator می‌سازد. تنظیمات و سورس اصلی را دستکاری نمی‌کند. آزمون TLS و reverse proxy واقعی هر استقرار، جداگانه انجام می‌شود.
+
+## سیاست مالی FIN-001-R1
+
+در ساختی که `includes/finance_approval_policy.php` را دارد، نصب تازه در حالت دومدیر شروع می‌شود و نمایش پنل مالی دانش‌آموز غیرفعال است. سیاست فعال را در تنظیمات مالی ببینید. قرارداد همراه بسته در `docs/FINANCIAL_POLICY_FA.md` توضیح داده شده است.

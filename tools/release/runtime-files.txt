@@ -16,6 +16,7 @@ admin/discipline_categories.php
 admin/discipline_scopes.php
 admin/export_report.php
 admin/finance_adjustments.php
+admin/finance_charge_review.php
 admin/finance_payments.php
 admin/finance_receipt.php
 admin/finance_refunds.php
@@ -73,10 +74,13 @@ includes/discipline.php
 includes/discipline_page.php
 includes/export_temp_files.php
 includes/finance_adjustment_service.php
+includes/finance_approval_policy.php
+includes/finance_charge_review.php
 includes/finance_installment_service.php
 includes/finance_ledger.php
 includes/finance_payment_service.php
 includes/finance_refund_service.php
+includes/finance_review_controls.php
 includes/finance_rules_service.php
 includes/finance_visibility.php
 includes/footer.php

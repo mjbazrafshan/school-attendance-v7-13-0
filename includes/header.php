@@ -42,12 +42,13 @@ $adminMenuGroups = [
  'امور مالی' => [
    ['admin/finance_rules.php','تعرفه‌ها و انتشار هزینه'],
    ['admin/finance_student.php','پرونده مالی'],
+   ['admin/finance_charge_review.php','بررسی بدهی‌های احتمالی'],
    ['admin/finance_payments.php','دریافت‌ها'],
    ['admin/finance_receipt.php','رسیدهای مالی'],
    ['admin/finance_adjustments.php','تخفیف و معافیت'],
    ['admin/finance_refunds.php','استرداد'],
    ['admin/finance_reports.php','گزارش‌های مالی'],
-   ['admin/finance_settings.php','نمایش مالی دانش‌آموزان'],
+   ['admin/finance_settings.php','تنظیمات مالی'],
  ],
  'ابزارهای سامانه' => [
    ['admin/bulk_reset.php','پاک‌سازی گروهی آزمایشی'],
