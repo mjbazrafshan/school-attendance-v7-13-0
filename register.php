@@ -107,8 +107,11 @@ $guardianIsDistinct=$state && registration_distinct_mobile_pair((string)($state[
 $guardianVerified=$step===3 && $studentMobileValid && $guardianIsDistinct && !empty($state['guardian_verified_at']);
 $grades=[];$majors=[];
 if ($step===1 && $configReady) {
-    $grades=$pdo->query('SELECT DISTINCT g.id,g.name FROM grades g JOIN school_classes c ON c.grade_id=g.id JOIN academic_years ay ON ay.id=c.academic_year_id AND ay.is_current=1 WHERE c.active=1 ORDER BY g.sort_order,g.id')->fetchAll();
-    $majors=$pdo->query('SELECT DISTINCT m.id,m.title FROM majors m JOIN school_classes c ON c.major_id=m.id JOIN academic_years ay ON ay.id=c.academic_year_id AND ay.is_current=1 WHERE m.active=1 AND c.active=1 ORDER BY m.title')->fetchAll();
+    $grades=$pdo->query('SELECT g.id,g.name FROM grades g
+        WHERE EXISTS (SELECT 1 FROM school_classes c JOIN academic_years ay ON ay.id=c.academic_year_id
+            WHERE c.grade_id=g.id AND c.active=1 AND ay.is_current=1)
+        ORDER BY g.sort_order,g.id')->fetchAll();
+    $majors=$pdo->query('SELECT DISTINCT m.id,m.title FROM majors m JOIN school_classes c ON c.major_id=m.id JOIN academic_years ay ON ay.id=c.academic_year_id AND ay.is_current=1 WHERE m.active=1 AND c.active=1 ORDER BY m.title,m.id')->fetchAll();
 }
 $old=$_POST;
 $retryAt=static function (?string $stamp): int {

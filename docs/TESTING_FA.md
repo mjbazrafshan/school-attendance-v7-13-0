@@ -1,6 +1,6 @@
 # راهنمای آزمون سامانه
 
-از ریشهٔ مخزن یا با مسیر مطلق ابزار اجرا کنید. PHP CLI نسخهٔ ۸٫۱ به بالا لازم است. ماتریس مصوب PHP 8.1 و PHP 8.4 با MariaDB 10.11 است. برای نظارت بر فرایندها از Linux، افزونه‌های `pcntl` و `posix`، تابع `proc_open` و یک مسیر موقت خصوصی و قابل‌نوشتن بیرون checkout استفاده کنید. Git برای lint و بازیابی fixture لازم است. نسخهٔ عادی PHP را با `openssl`، `zlib`، `filter`، `ctype` و `pdo` اجرا کنید. اجرای یکپارچه به `pdo_mysql`، `session`، `mbstring`، `zip`، `simplexml`، stream و HTTP loopback نیاز دارد.
+از ریشهٔ مخزن یا با مسیر مطلق ابزار اجرا کنید. PHP CLI نسخهٔ ۸٫۱ به بالا لازم است. ماتریس الزامی PHP 8.1 و PHP 8.4 با MariaDB 10.11 است. PHP 8.1 برای سازگاری قدیمی باقی می‌ماند. هدف عملیاتی PHP 8.4 وصله‌شدهٔ ۶۴بیتی است. برای نظارت بر فرایندها از Linux، افزونه‌های `pcntl` و `posix`، تابع `proc_open` و یک مسیر موقت خصوصی و قابل‌نوشتن بیرون checkout استفاده کنید. Git برای lint و بازیابی fixture لازم است. نسخهٔ عادی PHP را با `openssl`، `zlib`، `filter`، `ctype` و `pdo` اجرا کنید. اجرای یکپارچه به `pdo_mysql`، `session`، `mbstring`، `zip`، `simplexml`، stream و HTTP loopback نیاز دارد.
 
 ## آزمون‌های بدون دیتابیس
 

@@ -88,10 +88,10 @@ function discipline_authorized_classes(PDO $pdo, array $actor): array
         return $pdo->query("SELECT c.id,c.name, g.name grade_name,m.title major_title
           FROM school_classes c JOIN academic_years y ON y.id=c.academic_year_id
           JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id
-          WHERE y.is_current=1 AND c.active=1 ORDER BY g.sort_order,m.title,c.name")->fetchAll();
+          WHERE y.is_current=1 AND c.active=1 ORDER BY g.sort_order,m.title,c.name,c.id")->fetchAll();
     }
     if(($actor['role']??'')!=='teacher' || (int)($actor['active']??0)!==1) return [];
-    $st=$pdo->prepare("SELECT DISTINCT c.id,c.name,g.name grade_name,m.title major_title
+    $st=$pdo->prepare("SELECT c.id,c.name,g.name grade_name,m.title major_title
         FROM school_classes c JOIN academic_years y ON y.id=c.academic_year_id
         JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id
         WHERE y.is_current=1 AND c.active=1 AND (
@@ -101,7 +101,7 @@ function discipline_authorized_classes(PDO $pdo, array $actor): array
               LEFT JOIN personnel_positions pos ON pos.id=pp.position_id
               WHERE ds.class_id=c.id AND ds.user_id=?
               AND ((pos.active=1 AND pos.title REGEXP 'معاون|سرپرست|مشاور') OR pp.custom_position_title REGEXP 'معاون|سرپرست|مشاور')))
-        ORDER BY g.sort_order,m.title,c.name");
+        ORDER BY g.sort_order,m.title,c.name,c.id");
     $st->execute([(int)$actor['id'],(int)$actor['id'],(int)$actor['id']]);
     return $st->fetchAll();
 }

@@ -53,6 +53,10 @@ $tests['fin001_integrity'] = [
     'file' => 'tests/fin001_integrity.php', 'database' => true,
     'extensions' => ['mbstring'], 'timeout' => 180,
 ];
+$tests['release001_r1'] = [
+    'file' => 'tests/qa/release_r1.php', 'database' => true,
+    'extensions' => ['mbstring'], 'timeout' => 80,
+];
 foreach ($smokes as $name) {
     $tests[$name] = [
         'file' => 'tests/stab001_installation.php', 'source' => "tests/$name.php",
@@ -61,7 +65,7 @@ foreach ($smokes as $name) {
 }
 
 $quick = [...$offline, 'lint', 'runner-self-test', 'release-builder'];
-$integration = ['stab001_installation', 'sec001_personnel', 'sec001_r1', 'data001_personnel', 'sec002_export_http', 'ops002_transfer', 'ops002_recovery_http', 'fin001_integrity'];
+$integration = ['stab001_installation', 'sec001_personnel', 'sec001_r1', 'data001_personnel', 'sec002_export_http', 'ops002_transfer', 'ops002_recovery_http', 'fin001_integrity', 'release001_r1'];
 return [$tests, [
     'quick' => $quick,
     'integration' => $integration,

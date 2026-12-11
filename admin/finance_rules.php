@@ -88,21 +88,21 @@ require __DIR__.'/../includes/header.php';
 <?php if(!$selected || $selected['state']==='draft'): ?>
 <form method="post"><?=csrf_field()?><input type="hidden" name="action" value="save"><input type="hidden" name="id" value="<?=(int)($selected['id']??0)?>"><input type="hidden" name="version" value="<?=(int)($selected['version']??0)?>">
 <div class="form-grid">
-<div class="field"><label>سال جاری</label><select name="academic_year_id" required><?php foreach($years as $y):?><option value="<?=(int)$y['id']?>" <?= (int)($selected['academic_year_id']??0)===(int)$y['id']?'selected':''?>><?=e($y['name'])?></option><?php endforeach;?></select></div>
-<div class="field"><label>کد یکتا (لاتین)</label><input name="code" maxlength="60" pattern="[A-Za-z0-9_-]{2,60}" value="<?=e($selected['code']??'')?>" required></div>
-<div class="field"><label>عنوان هزینه</label><input name="title" maxlength="160" value="<?=e($selected['title']??'')?>" required></div>
-<div class="field"><label>مبلغ (تومان)</label><input name="amount_toman" type="number" min="1" step="1" value="<?=e($selected['amount_toman']??'')?>" required></div>
-<div class="field"><label>تعداد اقساط (۱ تا ۲۴)</label><input name="installment_count" type="number" min="1" max="24" value="<?=(int)($selected['installment_count']??1)?>" required></div>
-<div class="field full"><label>سررسیدها به ترتیب، با ویرگول</label><textarea dir="ltr" name="due_dates" required rows="2" placeholder="2026-12-01, 2027-01-01"><?=e(implode(', ', $dates))?></textarea></div>
+<div class="field"><label for="rule-academic-year-id">سال جاری</label><select id="rule-academic-year-id" name="academic_year_id" required><?php foreach($years as $y):?><option value="<?=(int)$y['id']?>" <?= (int)($selected['academic_year_id']??0)===(int)$y['id']?'selected':''?>><?=e($y['name'])?></option><?php endforeach;?></select></div>
+<div class="field"><label for="rule-code">کد یکتا (لاتین)</label><input id="rule-code" name="code" maxlength="60" pattern="[A-Za-z0-9_-]{2,60}" value="<?=e($selected['code']??'')?>" required></div>
+<div class="field"><label for="rule-title">عنوان هزینه</label><input id="rule-title" name="title" maxlength="160" value="<?=e($selected['title']??'')?>" required></div>
+<div class="field"><label for="rule-amount-toman">مبلغ (تومان)</label><input id="rule-amount-toman" name="amount_toman" type="number" min="1" step="1" value="<?=e($selected['amount_toman']??'')?>" required></div>
+<div class="field"><label for="rule-installment-count">تعداد اقساط (۱ تا ۲۴)</label><input id="rule-installment-count" name="installment_count" type="number" min="1" max="24" value="<?=(int)($selected['installment_count']??1)?>" required></div>
+<div class="field full"><label for="rule-due-dates">سررسیدها به ترتیب، با ویرگول</label><textarea dir="ltr" id="rule-due-dates" name="due_dates" required rows="2" placeholder="2026-12-01, 2027-01-01"><?=e(implode(', ', $dates))?></textarea></div>
 </div><div class="actions"><button class="btn">ذخیره پیش‌نویس</button></div></form>
 <?php else:?><p>این تعرفه منتشر شده و دیگر قابل ویرایش نیست.</p><?php endif;?></section>
 <?php if($selected):?>
 <section class="card"><h2>دامنه‌های مشمول</h2>
 <div class="table-wrap"><table><thead><tr><th>شناسه دامنه</th><th>مدیریت</th></tr></thead><tbody><?php foreach($scopes as $sc):?><tr><td><?=e($sc['scope_key'])?></td><td><?php if($selected['state']==='draft'):?><form method="post" class="inline-form"><?=csrf_field()?><input type="hidden" name="action" value="scope_delete"><input type="hidden" name="id" value="<?=(int)$selected['id']?>"><input type="hidden" name="scope_id" value="<?=(int)$sc['id']?>"><button class="btn secondary small" type="submit">حذف</button></form><?php endif;?></td></tr><?php endforeach;?></tbody></table></div>
 <?php if($selected['state']==='draft'):?><form method="post"><?=csrf_field()?><input type="hidden" name="action" value="scope_add"><input type="hidden" name="id" value="<?=(int)$selected['id']?>"><div class="form-grid">
-<div class="field"><label>پایه (اختیاری)</label><select name="grade_id"><option value="0">همه پایه‌ها</option><?php foreach($grades as $g):?><option value="<?=(int)$g['id']?>"><?=e($g['name'])?></option><?php endforeach;?></select></div>
-<div class="field"><label>رشته (اختیاری)</label><select name="major_id"><option value="0">همه رشته‌ها</option><?php foreach($majors as $m):?><option value="<?=(int)$m['id']?>"><?=e($m['title'])?></option><?php endforeach;?></select></div>
-<div class="field"><label>کلاس (اختیاری)</label><select name="class_id"><option value="0">همه کلاس‌های منطبق</option><?php foreach($classes as $c):?><option value="<?=(int)$c['id']?>"><?=e($c['name'])?></option><?php endforeach;?></select></div>
+<div class="field"><label for="rule-grade-id">پایه (اختیاری)</label><select id="rule-grade-id" name="grade_id"><option value="0">همه پایه‌ها</option><?php foreach($grades as $g):?><option value="<?=(int)$g['id']?>"><?=e($g['name'])?></option><?php endforeach;?></select></div>
+<div class="field"><label for="rule-major-id">رشته (اختیاری)</label><select id="rule-major-id" name="major_id"><option value="0">همه رشته‌ها</option><?php foreach($majors as $m):?><option value="<?=(int)$m['id']?>"><?=e($m['title'])?></option><?php endforeach;?></select></div>
+<div class="field"><label for="rule-class-id">کلاس (اختیاری)</label><select id="rule-class-id" name="class_id"><option value="0">همه کلاس‌های منطبق</option><?php foreach($classes as $c):?><option value="<?=(int)$c['id']?>"><?=e($c['name'])?></option><?php endforeach;?></select></div>
 </div><div class="actions"><button class="btn secondary">افزودن دامنه</button></div></form>
 <?php endif;?></section>
 <section class="card"><h2>پیش‌نمایش انتشار</h2><p>تعداد دانش‌آموز واجد شرایط بر اساس کلاس فعلی: <strong><?=number_format($preview['count'])?></strong></p>

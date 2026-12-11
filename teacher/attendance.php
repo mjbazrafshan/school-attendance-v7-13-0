@@ -10,55 +10,69 @@
 
 require __DIR__ . '/../includes/app.php';
 require __DIR__ . '/../includes/schedule_helpers.php';
-$user = require_teacher();
-$assignmentId = (int)($_GET['assignment_id'] ?? $_POST['assignment_id'] ?? 0);
-$scheduleId = (int)($_GET['schedule_id'] ?? $_POST['schedule_id'] ?? 0);
+final class AttendanceValidationError extends RuntimeException {}
 
-$assignmentStmt = $pdo->prepare("SELECT ta.id assignment_id,ta.class_id,c.name class_name,c.code class_code,g.name grade_name,m.title major_title,ay.name year_name,ay.is_current,s.title subject_title
-    FROM teaching_assignments ta
-    JOIN school_classes c ON c.id=ta.class_id
-    JOIN grades g ON g.id=c.grade_id
-    JOIN majors m ON m.id=c.major_id
-    JOIN academic_years ay ON ay.id=c.academic_year_id
-    JOIN subjects s ON s.id=ta.subject_id
-    WHERE ta.id=? AND (ta.teacher_user_id=? OR ta.co_teacher_user_id=?) AND ta.active=1 AND c.active=1 AND s.active=1 AND ay.is_current=1 LIMIT 1");
-$assignmentStmt->execute([$assignmentId, $user['id'],$user['id']]);
-$assignment = $assignmentStmt->fetch();
-if (!$assignment) {
-    http_response_code(404);
-    exit('این کلاس به حساب شما تخصیص داده نشده یا غیرفعال است.');
+function attendance_read_unavailable(): never
+{
+    error_log('Attendance view: database read failure');
+    http_response_code(503);
+    header('Content-Type: text/plain; charset=UTF-8');
+    exit('دریافت اطلاعات حضور و غیاب ممکن نشد. لطفاً دوباره تلاش کنید.');
 }
 
-// Attendance must be opened from a specific timetable slot. Do not accept a free-form date or period.
-if ($scheduleId < 1) {
-    set_flash('warning', 'برای ثبت حضور و غیاب، زنگ مربوط به امروز را از برنامه هفتگی انتخاب کنید.');
-    redirect('teacher/index.php');
+try {
+    $user = require_teacher();
+    $assignmentId = (int)($_GET['assignment_id'] ?? $_POST['assignment_id'] ?? 0);
+    $scheduleId = (int)($_GET['schedule_id'] ?? $_POST['schedule_id'] ?? 0);
+
+    $assignmentStmt = $pdo->prepare("SELECT ta.id assignment_id,ta.class_id,c.name class_name,c.code class_code,g.name grade_name,m.title major_title,ay.name year_name,ay.is_current,s.title subject_title
+        FROM teaching_assignments ta
+        JOIN school_classes c ON c.id=ta.class_id
+        JOIN grades g ON g.id=c.grade_id
+        JOIN majors m ON m.id=c.major_id
+        JOIN academic_years ay ON ay.id=c.academic_year_id
+        JOIN subjects s ON s.id=ta.subject_id
+        WHERE ta.id=? AND (ta.teacher_user_id=? OR ta.co_teacher_user_id=?) AND ta.active=1 AND c.active=1 AND s.active=1 AND ay.is_current=1 LIMIT 1");
+    $assignmentStmt->execute([$assignmentId, $user['id'],$user['id']]);
+    $assignment = $assignmentStmt->fetch();
+    if (!$assignment) {
+        http_response_code(404);
+        exit('این کلاس به حساب شما تخصیص داده نشده یا غیرفعال است.');
+    }
+
+    // Attendance must be opened from a specific timetable slot. Do not accept a free-form date or period.
+    if ($scheduleId < 1) {
+        set_flash('warning', 'برای ثبت حضور و غیاب، زنگ مربوط به امروز را از برنامه هفتگی انتخاب کنید.');
+        redirect('teacher/index.php');
+    }
+
+    $scheduleContextStmt = $pdo->prepare("SELECT ts.id,ts.weekday,ts.shift,ts.period_no
+        FROM teaching_schedule ts
+        JOIN teaching_assignments ta ON ta.id=ts.assignment_id
+        WHERE ts.id=? AND ts.assignment_id=? AND ts.active=1 AND (ta.teacher_user_id=? OR ta.co_teacher_user_id=?) AND ta.active=1
+        LIMIT 1");
+    $scheduleContextStmt->execute([$scheduleId, $assignmentId, $user['id'],$user['id']]);
+    $scheduleContext = $scheduleContextStmt->fetch() ?: null;
+    if (!$scheduleContext) {
+        http_response_code(404);
+        exit('زمان‌بندی انتخاب‌شده برای این درس معتبر نیست.');
+    }
+
+    $todayWeekday = current_school_weekday_index();
+    $onlyScheduledDay = attendance_restrict_to_scheduled_day($pdo);
+    $readOnly = !attendance_slot_editable($onlyScheduledDay, (int)$scheduleContext['weekday'], $todayWeekday);
+
+    // Attendance date is always today. When the restriction is enabled, another weekday is view-only.
+    $date = date('Y-m-d');
+    $sessionNo = (int)$scheduleContext['period_no'];
+
+    $legacyStmt=$pdo->prepare('SELECT COUNT(*) FROM attendance_sessions WHERE assignment_id=? AND session_date=? AND session_no=? AND schedule_id IS NULL');
+    $legacyStmt->execute([$assignmentId,$date,$sessionNo]);
+    $legacyConflict=(int)$legacyStmt->fetchColumn()>0;
+    if ($legacyConflict) $readOnly=true;
+} catch (PDOException) {
+    attendance_read_unavailable();
 }
-
-$scheduleContextStmt = $pdo->prepare("SELECT ts.id,ts.weekday,ts.shift,ts.period_no
-    FROM teaching_schedule ts
-    JOIN teaching_assignments ta ON ta.id=ts.assignment_id
-    WHERE ts.id=? AND ts.assignment_id=? AND ts.active=1 AND (ta.teacher_user_id=? OR ta.co_teacher_user_id=?) AND ta.active=1
-    LIMIT 1");
-$scheduleContextStmt->execute([$scheduleId, $assignmentId, $user['id'],$user['id']]);
-$scheduleContext = $scheduleContextStmt->fetch() ?: null;
-if (!$scheduleContext) {
-    http_response_code(404);
-    exit('زمان‌بندی انتخاب‌شده برای این درس معتبر نیست.');
-}
-
-$todayWeekday = current_school_weekday_index();
-$onlyScheduledDay = attendance_restrict_to_scheduled_day($pdo);
-$readOnly = !attendance_slot_editable($onlyScheduledDay, (int)$scheduleContext['weekday'], $todayWeekday);
-
-// Attendance date is always today. When the restriction is enabled, another weekday is view-only.
-$date = date('Y-m-d');
-$sessionNo = (int)$scheduleContext['period_no'];
-
-$legacyStmt=$pdo->prepare('SELECT COUNT(*) FROM attendance_sessions WHERE assignment_id=? AND session_date=? AND session_no=? AND schedule_id IS NULL');
-$legacyStmt->execute([$assignmentId,$date,$sessionNo]);
-$legacyConflict=(int)$legacyStmt->fetchColumn()>0;
-if ($legacyConflict) $readOnly=true;
 
 if (is_post()) {
     verify_csrf();
@@ -91,39 +105,39 @@ if (is_post()) {
             !(int)$current['is_current'] || !(int)$current['subject_active'] ||
             !(int)$current['user_active'] || !(int)$current['slot_active'] ||
             !attendance_slot_editable($restrict,(int)$current['weekday'],current_school_weekday_index())) {
-            throw new RuntimeException('مجوز ثبت این کلاس یا زمان‌بندی تغییر کرده است. صفحه را تازه‌سازی کنید.');
+            throw new AttendanceValidationError('مجوز ثبت این کلاس یا زمان‌بندی تغییر کرده است. صفحه را تازه‌سازی کنید.');
         }
-        if (date('Y-m-d')!==$date) throw new RuntimeException('روز ثبت تغییر کرده است. فرم را مجدداً باز کنید.');
+        if (date('Y-m-d')!==$date) throw new AttendanceValidationError('روز ثبت تغییر کرده است. فرم را مجدداً باز کنید.');
         $legacyStmt->execute([$assignmentId,$date,$sessionNo]);
         if ((int)$legacyStmt->fetchColumn()>0) {
-            throw new RuntimeException('برای این روز و زنگ سابقه قدیمی بدون ارتباط با برنامه هفتگی وجود دارد. مدیر باید آن را در بخش «سوابق قدیمی» بررسی کند.');
+            throw new AttendanceValidationError('برای این روز و زنگ سابقه قدیمی بدون ارتباط با برنامه هفتگی وجود دارد. مدیر باید آن را در بخش «سوابق قدیمی» بررسی کند.');
         }
         $roster=$pdo->prepare('SELECT id FROM students WHERE class_id=? AND active=1 ORDER BY id FOR UPDATE');
         $roster->execute([(int)$assignment['class_id']]);
         $rosterIds=array_map('intval',$roster->fetchAll(PDO::FETCH_COLUMN));
-        if (!$rosterIds) throw new RuntimeException('دانش‌آموز فعالی در این کلاس وجود ندارد.');
-        if (count($statuses)!==count($rosterIds)) throw new RuntimeException('فهرست دانش‌آموزان تغییر کرده یا فرم ناقص است؛ صفحه را دوباره باز کنید.');
+        if (!$rosterIds) throw new AttendanceValidationError('دانش‌آموز فعالی در این کلاس وجود ندارد.');
+        if (count($statuses)!==count($rosterIds)) throw new AttendanceValidationError('فهرست دانش‌آموزان تغییر کرده یا فرم ناقص است؛ صفحه را دوباره باز کنید.');
         foreach ($rosterIds as $studentId) {
             if (!array_key_exists($studentId,$statuses) || !is_string($statuses[$studentId]) ||
                 !in_array($statuses[$studentId],['present','absent','late'],true)) {
-                throw new RuntimeException('وضعیت همه دانش‌آموزان باید معتبر و تعیین‌شده باشد.');
+                throw new AttendanceValidationError('وضعیت همه دانش‌آموزان باید معتبر و تعیین‌شده باشد.');
             }
         }
         if (array_diff(array_map('intval',array_keys($statuses)),$rosterIds)) {
-            throw new RuntimeException('فرم شامل دانش‌آموز خارج از این کلاس است.');
+            throw new AttendanceValidationError('فرم شامل دانش‌آموز خارج از این کلاس است.');
         }
         $sessionInsert=$pdo->prepare('INSERT INTO attendance_sessions(assignment_id,session_date,session_no,schedule_id,created_by) VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)');
         $sessionInsert->execute([$assignmentId,$date,$sessionNo,$scheduleId,$user['id']]);
         $sessionId=(int)$pdo->lastInsertId();
-        if ($sessionId<1) throw new RuntimeException('ساخت یا بازیابی جلسه انجام نشد.');
+        if ($sessionId<1) throw new RuntimeException('Invalid attendance session identifier');
         $sessionInfo=$pdo->prepare('SELECT assignment_id FROM attendance_sessions WHERE id=? FOR UPDATE');
         $sessionInfo->execute([$sessionId]);
-        if ((int)$sessionInfo->fetchColumn()!==$assignmentId) throw new RuntimeException('ارتباط جلسه و درس معتبر نیست.');
+        if ((int)$sessionInfo->fetchColumn()!==$assignmentId) throw new RuntimeException('Attendance session does not match the assignment');
         $pdo->prepare('INSERT IGNORE INTO attendance_session_revisions(session_id,revision) VALUES(?,0)')->execute([$sessionId]);
         $revStmt=$pdo->prepare('SELECT revision FROM attendance_session_revisions WHERE session_id=? FOR UPDATE');
         $revStmt->execute([$sessionId]);$revision=(int)$revStmt->fetchColumn();
         if ($revision!==(int)$expectedRevision) {
-            throw new RuntimeException('در این فاصله حضور و غیاب توسط کاربر دیگری تغییر کرده است. برای جلوگیری از بازنویسی، صفحه را تازه‌سازی کنید.');
+            throw new AttendanceValidationError('در این فاصله حضور و غیاب توسط کاربر دیگری تغییر کرده است. برای جلوگیری از بازنویسی، صفحه را تازه‌سازی کنید.');
         }
         $prevStmt=$pdo->prepare('SELECT student_id,status FROM attendance_records WHERE session_id=? FOR UPDATE');
         $prevStmt->execute([$sessionId]);$previous=[];
@@ -146,26 +160,35 @@ if (is_post()) {
         set_flash('success',$changed>0?'حضور و غیاب با ثبت تاریخچه تغییرات ذخیره شد.':'همه وضعیت‌ها از قبل همین مقدار بوده‌اند؛ تغییری لازم نبود.');
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
-        set_flash('error',$e instanceof RuntimeException?$e->getMessage():db_error_message($e));
+        if ($e instanceof AttendanceValidationError) {
+            set_flash('error',$e->getMessage());
+        } else {
+            error_log($e instanceof PDOException ? 'Attendance submission: database failure' : 'Attendance submission: unexpected failure');
+            set_flash('error',db_error_message($e));
+        }
     }
     redirect('teacher/attendance.php?assignment_id='.$assignmentId.'&schedule_id='.$scheduleId);
 }
 
-$sessionStmt=$pdo->prepare('SELECT ses.id,COALESCE(rev.revision,0) revision FROM attendance_sessions ses LEFT JOIN attendance_session_revisions rev ON rev.session_id=ses.id WHERE ses.assignment_id=? AND ses.session_date=? AND ses.schedule_id=?');
-$sessionStmt->execute([$assignmentId,$date,$scheduleId]);
-$sessionRow=$sessionStmt->fetch()?:null;
-$sessionId=(int)($sessionRow['id']??0);
-$sessionRevision=(int)($sessionRow['revision']??0);
+try {
+    $sessionStmt=$pdo->prepare('SELECT ses.id,COALESCE(rev.revision,0) revision FROM attendance_sessions ses LEFT JOIN attendance_session_revisions rev ON rev.session_id=ses.id WHERE ses.assignment_id=? AND ses.session_date=? AND ses.schedule_id=?');
+    $sessionStmt->execute([$assignmentId,$date,$scheduleId]);
+    $sessionRow=$sessionStmt->fetch()?:null;
+    $sessionId=(int)($sessionRow['id']??0);
+    $sessionRevision=(int)($sessionRow['revision']??0);
 
-$recordMap = [];
-if ($sessionId) {
-    $recordStmt = $pdo->prepare('SELECT student_id,status FROM attendance_records WHERE session_id=?');
-    $recordStmt->execute([$sessionId]);
-    foreach ($recordStmt->fetchAll() as $record) $recordMap[(int)$record['student_id']] = $record['status'];
+    $recordMap = [];
+    if ($sessionId) {
+        $recordStmt = $pdo->prepare('SELECT student_id,status FROM attendance_records WHERE session_id=?');
+        $recordStmt->execute([$sessionId]);
+        foreach ($recordStmt->fetchAll() as $record) $recordMap[(int)$record['student_id']] = $record['status'];
+    }
+    $rosterStmt = $pdo->prepare('SELECT id,student_code,first_name,last_name FROM students WHERE class_id=? AND active=1 ORDER BY last_name,first_name');
+    $rosterStmt->execute([$assignment['class_id']]);
+    $students = $rosterStmt->fetchAll();
+} catch (PDOException) {
+    attendance_read_unavailable();
 }
-$rosterStmt = $pdo->prepare('SELECT id,student_code,first_name,last_name FROM students WHERE class_id=? AND active=1 ORDER BY last_name,first_name');
-$rosterStmt->execute([$assignment['class_id']]);
-$students = $rosterStmt->fetchAll();
 $pageTitle = 'ثبت حضور و غیاب امروز';
 require __DIR__ . '/../includes/header.php';
 ?>

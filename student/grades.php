@@ -12,7 +12,7 @@ require __DIR__.'/../includes/app.php';
 $user=require_student();require_once __DIR__.'/../includes/course_grades.php';
 $pageTitle='نمرات من';$studentId=(int)$user['student_id'];
 // Own student_id is from the authenticated session only; never accept one from a request.
-$st=$pdo->prepare("SELECT DISTINCT ta.id,ta.class_id,sub.title subject_title,c.name class_name,g.name grade_name,m.title major_title,
+$st=$pdo->prepare("SELECT ta.id,ta.class_id,sub.title subject_title,c.name class_name,g.name grade_name,m.title major_title,
   y.id year_id,y.name year_name,y.is_current
   FROM teaching_assignments ta JOIN subjects sub ON sub.id=ta.subject_id
   JOIN school_classes c ON c.id=ta.class_id JOIN academic_years y ON y.id=c.academic_year_id
@@ -22,7 +22,7 @@ $st=$pdo->prepare("SELECT DISTINCT ta.id,ta.class_id,sub.title subject_title,c.n
   OR EXISTS (SELECT 1 FROM course_marks cm JOIN course_assessments ca ON ca.id=cm.assessment_id
      WHERE ca.assignment_id=ta.id AND cm.student_id=?)
   OR EXISTS (SELECT 1 FROM course_grade_adjustments ga WHERE ga.assignment_id=ta.id AND ga.student_id=?)
-  ORDER BY y.is_current DESC,y.name DESC,g.sort_order,sub.title");
+  ORDER BY y.is_current DESC,y.name DESC,g.sort_order,sub.title,ta.id");
 $st->execute([$studentId,$studentId,$studentId]);$courses=$st->fetchAll();
 $courseMap=array_column($courses,null,'id');
 $selected=(int)($_GET['assignment_id']??($courses[0]['id']??0));

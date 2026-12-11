@@ -2,9 +2,9 @@ name: QA
 
 on:
   pull_request:
-    branches: [chore/qa-infrastructure-a4, fix/security-export-a5, feat/release-builder-a6, fix/backup-recovery-a7]
+    branches: [chore/qa-infrastructure-a4, fix/security-export-a5, feat/release-builder-a6, fix/backup-recovery-a7, fix/finance-integrity-a8]
   push:
-    branches: [fix/personnel-integrity-a3, chore/qa-infrastructure-a4, fix/security-export-a5, feat/release-builder-a6, fix/backup-recovery-a7, fix/finance-integrity-a8]
+    branches: [fix/personnel-integrity-a3, chore/qa-infrastructure-a4, fix/security-export-a5, feat/release-builder-a6, fix/backup-recovery-a7, fix/finance-integrity-a8, release/v7.12.0-a9]
   workflow_dispatch:
 
 permissions:

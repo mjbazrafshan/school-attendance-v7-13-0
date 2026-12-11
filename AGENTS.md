@@ -6,6 +6,9 @@ Maintain and incrementally extend the existing Persian RTL school management sys
 Read `docs/codex/README.md`, `ARCHITECTURE.md`, `DATABASE.md`, `FEATURES.md`, `ROADMAP.md`, `SECURITY.md`, `CHANGELOG.md`, `TODO.md` (all under `docs/codex/`) before changing affected modules. Also read the repository's existing README, migration/deployment documents and tests. The handoff describes a historical snapshot; actual code and verified owner-provided release artifacts take precedence over assumptions. Do not treat requirements as implemented features.
 
 ## Baseline and installation
+
+The proposed 7.12.0 release remains a draft. The operational target is a security-patched 64-bit PHP 8.4 release with MariaDB 10.11. Keep PHP 8.1 in the mandatory QA matrix for legacy compatibility. PHP 8.1 has reached upstream end of life. Targeted MySQL verification covers selected routes only. Start with the [operator preflight](docs/HOST_PREFLIGHT_FA.md), [upgrade guide](docs/UPGRADE_FA.md), [recovery guide](docs/DISASTER_RECOVERY_FA.md), and [readiness report](docs/RELEASE_READINESS_FA.md). Keep spreadsheet identifiers and very large financial values as Text during CSV import.
+
 The historical handoff described `mjbazrafshan/school-attendance` at `8cc4f239cab3f77b0ee524c2fcd70057e7a331d2` / 7.6.1. The owner has accepted 7.11.4.4 in the active repository after version reconciliation. Verify current HEAD, working tree and relevant changes before each task. Preserve newer verified work and never use a production DB to investigate. Fresh installation and first-admin setup are documented in `docs/INSTALL_FA.md`; schema reconciliation and validation are recorded in `docs/codex/STAB-001.md`. Existing installations follow their applicable historical upgrades, with a verified backup and staging checks.
 
 ## Implementation rules
