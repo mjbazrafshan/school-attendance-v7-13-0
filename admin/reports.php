@@ -1,106 +1,131 @@
 <?php
-/**
- * راهنمای فایل: admin/reports.php
- * مسئولیت: کنترل و نمایش عملیات در پنل مدیریت.
- * مسیر اجرا: نیازمند مجوز صفحه در require_admin یا require_real_admin؛ POST فقط با مجوز عملیات.
- * وابستگی‌های مستقیم: /../includes/app.php, /../includes/footer.php, /../includes/header.php, /report_lib.php.
- * جدول‌های اشاره‌شده در SQL این فایل: academic_years, attendance_records, attendance_sessions, grades, majors, personnel_positions, personnel_profiles, school_classes, teaching_assignments, users.
- * راهنمای گام‌به‌گام ارتباط فایل‌ها: docs/FILE_MAP_FA.md و docs/ARCHITECTURE_FA.md.
- */
-
 require __DIR__.'/../includes/app.php';
 require_admin();
 require __DIR__.'/report_lib.php';
-$pageTitle = 'گزارش حضور و غیاب';
+$pageTitle = 'گزارش روزانهٔ حضور و غیاب';
 
-$filters = attendance_report_filters();
-// The overview is aggregated by class; filtering is limited to date range, class and teacher.
+$filters = attendance_report_filters(true);
 $filters['status'] = '';
 $filters['q'] = '';
-[$baseSql, $params] = attendance_report_query($filters);
-$summary = $pdo->prepare("SELECT COUNT(*) total, SUM(ar.status='present') present_count, SUM(ar.status='absent') absent_count, SUM(ar.status='late') late_count".$baseSql);
-$summary->execute($params);
-$totals = $summary->fetch() ?: [];
-
-$aggregateWhere = ["ta.class_id IN (SELECT c.id FROM school_classes c JOIN academic_years y ON y.id=c.academic_year_id WHERE y.is_current=1)"];
-$aggregateParams = [];
-if ($filters['date_from'] !== '') { $aggregateWhere[] = 'ses.session_date >= ?'; $aggregateParams[] = $filters['date_from']; }
-if ($filters['date_to'] !== '') { $aggregateWhere[] = 'ses.session_date <= ?'; $aggregateParams[] = $filters['date_to']; }
-if ($filters['teacher_id'] > 0) { $aggregateWhere[] = '(ta.teacher_user_id = ? OR ta.co_teacher_user_id = ?)'; $aggregateParams[] = $filters['teacher_id'];$aggregateParams[]=$filters['teacher_id']; }
-$aggregateSql = "SELECT ta.class_id, COUNT(ar.id) total_count,
-        SUM(ar.status='present') present_count, SUM(ar.status='absent') absent_count, SUM(ar.status='late') late_count
-    FROM teaching_assignments ta
-    JOIN attendance_sessions ses ON ses.assignment_id=ta.id
-    JOIN attendance_records ar ON ar.session_id=ses.id";
-if ($aggregateWhere) $aggregateSql .= ' WHERE '.implode(' AND ', $aggregateWhere);
-$aggregateSql .= ' GROUP BY ta.class_id';
-
-$classSql = "SELECT c.id class_id,c.name class_name,c.code class_code,g.name grade_name,m.title major_title,ay.name year_name,
-        COALESCE(ag.total_count,0) total_count,COALESCE(ag.present_count,0) present_count,
-        COALESCE(ag.absent_count,0) absent_count,COALESCE(ag.late_count,0) late_count
-    FROM school_classes c
-    JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id JOIN academic_years ay ON ay.id=c.academic_year_id
-    LEFT JOIN ($aggregateSql) ag ON ag.class_id=c.id
-    WHERE ay.is_current=1";
-$classParams = $aggregateParams;
-if ($filters['class_id'] > 0) { $classSql .= ' AND c.id=?'; $classParams[] = $filters['class_id']; }
-$classSql .= ' ORDER BY ay.is_current DESC,ay.id DESC,g.sort_order,m.title,c.name';
-$classStmt = $pdo->prepare($classSql);
-$classStmt->execute($classParams);
-$classRows = $classStmt->fetchAll();
-
-$classes = $pdo->query('SELECT c.id,c.name,c.code,g.name grade_name,m.title major_title,ay.name year_name FROM school_classes c JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id JOIN academic_years ay ON ay.id=c.academic_year_id ORDER BY ay.is_current DESC,ay.id DESC,g.sort_order,m.title,c.name')->fetchAll();
-$teachers = $pdo->query("SELECT u.id,u.first_name,u.last_name FROM users u JOIN personnel_profiles pp ON pp.user_id=u.id JOIN personnel_positions p ON p.id=pp.position_id WHERE u.role='teacher' AND p.title IN ('دبیر','هنرآموز','هنر آموز','هنر‌آموز') ORDER BY u.last_name,u.first_name")->fetchAll();
-$exportParams = array_filter(['date_from'=>$filters['date_from'],'date_to'=>$filters['date_to'],'class_id'=>$filters['class_id'],'teacher_id'=>$filters['teacher_id']], static fn($v) => $v !== '' && $v !== 0);
-$exportUrl = url('admin/export_report.php?'.http_build_query($exportParams));
+[$sessions, $visibleSessions, $nameGroups, $page, $pageCount] = attendance_report_snapshot($pdo,static function()use($pdo,$filters) {
+    $rows = attendance_report_sessions($pdo,$filters,date('Y-m-d'));
+    $pageSize = 40;
+    $pageCount = max(1,(int)ceil(count($rows)/$pageSize));
+    $page = max(1,min($pageCount,(int)($_GET['page'] ?? 1)));
+    $visible = array_slice($rows,($page-1)*$pageSize,$pageSize);
+    $ids = array_values(array_filter(array_column($visible,'session_id')));
+    return [$rows,$visible,attendance_report_names($pdo,$filters,$ids),$page,$pageCount];
+});
+$totals = attendance_report_totals($sessions);
+$classTotals = [];
+foreach ($sessions as $session) {
+    $id = (int)$session['class_id'];
+    $classTotals[$id] ??= $session + ['counts' => attendance_report_totals([])];
+    foreach ($classTotals[$id]['counts'] as $key => $value) $classTotals[$id]['counts'][$key] += (int)$session[$key];
+}
+$statuses = attendance_report_statuses();
+if ($totals['excused_count'] === 0) unset($statuses['excused']);
+$stateLabels = attendance_report_state_labels();
+$classes = $pdo->query('SELECT c.id,c.name class_name,c.code class_code,g.name grade_name,m.title major_title
+    FROM school_classes c JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id
+    JOIN academic_years ay ON ay.id=c.academic_year_id WHERE ay.is_current=1 ORDER BY g.sort_order,m.title,c.name,c.id')->fetchAll();
+$teachers = $pdo->query("SELECT u.id,u.first_name,u.last_name FROM users u WHERE u.role='teacher'
+    AND EXISTS (SELECT 1 FROM teaching_assignments ta JOIN school_classes c ON c.id=ta.class_id
+        JOIN academic_years ay ON ay.id=c.academic_year_id
+        WHERE ay.is_current=1 AND (ta.teacher_user_id=u.id OR ta.co_teacher_user_id=u.id))
+    ORDER BY u.last_name,u.first_name,u.id")->fetchAll();
+$subjects = $pdo->query('SELECT sub.id,sub.title FROM subjects sub WHERE EXISTS (SELECT 1 FROM teaching_assignments ta
+    JOIN school_classes c ON c.id=ta.class_id JOIN academic_years ay ON ay.id=c.academic_year_id
+    WHERE ta.subject_id=sub.id AND ay.is_current=1) ORDER BY sub.title,sub.id')->fetchAll();
+$historicalClasses = $pdo->query("SELECT c.id,c.name class_name,c.code class_code,g.name grade_name,
+    m.title major_title,ay.name year_name FROM school_classes c
+    JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id
+    JOIN academic_years ay ON ay.id=c.academic_year_id WHERE ay.is_current=0
+    ORDER BY ay.id DESC,g.sort_order,m.title,c.name,c.id")->fetchAll();
+$query = attendance_report_filters_url($filters);
+$exportUrl = url('admin/export_report.php?'.http_build_query(['view'=>'daily']+$query));
+$hasHistoricalDates = $filters['date_from'] === '' || $filters['date_from'] < date('Y-m-d');
 require __DIR__.'/../includes/header.php';
 ?>
 <?php if (admin_can_access($pdo, current_user(), 'admin/registration_participation.php')): ?>
 <section class="card"><h2>گزارش‌های تکمیلی</h2><div class="actions"><a class="btn secondary" href="<?=e(url('admin/registration_participation.php'))?>">مشارکت ثبت‌نام پنل دانش‌آموزان بر اساس کلاس</a></div></section>
 <?php endif; ?>
 <section class="card">
-    <h2>فیلتر گزارش کلاس‌ها</h2>
+    <h2>فیلتر جلسات</h2>
     <form method="get">
-        <div class="filters">
-            <div class="filter-item"><label>از تاریخ شمسی</label><input class="jalali-date" type="text" inputmode="numeric" autocomplete="off" name="date_from" placeholder="۱۴۰۵/۰۷/۰۱" value="<?= e($filters['date_from'] !== '' ? jalali_date_display($filters['date_from']) : '') ?>"></div>
-            <div class="filter-item"><label>تا تاریخ شمسی</label><input class="jalali-date" type="text" inputmode="numeric" autocomplete="off" name="date_to" placeholder="۱۴۰۵/۰۷/۳۰" value="<?= e($filters['date_to'] !== '' ? jalali_date_display($filters['date_to']) : '') ?>"></div>
-            <div class="filter-item"><label>کلاس</label><select name="class_id"><option value="0">همه کلاس‌ها</option><?php foreach ($classes as $c): ?><option value="<?= $c['id'] ?>" <?= $filters['class_id'] === (int)$c['id'] ? 'selected' : '' ?>><?= e(school_class_label($c)) ?></option><?php endforeach; ?></select></div>
-            <div class="filter-item"><label>دبیر</label><select name="teacher_id"><option value="0">همه دبیران</option><?php foreach ($teachers as $t): ?><option value="<?= $t['id'] ?>" <?= $filters['teacher_id'] === (int)$t['id'] ? 'selected' : '' ?>><?= e(full_name($t)) ?></option><?php endforeach; ?></select></div>
+        <div class="form-grid">
+            <div class="field"><label for="attendance-from">از تاریخ شمسی</label><input id="attendance-from" class="jalali-date" type="text" inputmode="numeric" autocomplete="off" name="date_from" value="<?=e(jalali_date_display($filters['date_from']))?>"></div>
+            <div class="field"><label for="attendance-to">تا تاریخ شمسی</label><input id="attendance-to" class="jalali-date" type="text" inputmode="numeric" autocomplete="off" name="date_to" value="<?=e(jalali_date_display($filters['date_to']))?>"></div>
+            <div class="field"><label for="attendance-class">کلاس</label><select id="attendance-class" name="class_id"><option value="0">همه کلاس‌ها</option><?php foreach ($classes as $row): ?><option value="<?=(int)$row['id']?>" <?= $filters['class_id']===(int)$row['id']?'selected':'' ?>><?=e(school_class_label($row))?></option><?php endforeach; ?></select></div>
+            <div class="field"><label for="attendance-teacher">دبیر یا هم‌دبیر</label><select id="attendance-teacher" name="teacher_id"><option value="0">همه دبیران</option><?php foreach ($teachers as $row): ?><option value="<?=(int)$row['id']?>" <?= $filters['teacher_id']===(int)$row['id']?'selected':'' ?>><?=e(full_name($row))?></option><?php endforeach; ?></select></div>
+            <div class="field"><label for="attendance-subject">درس</label><select id="attendance-subject" name="subject_id"><option value="0">همه درس‌ها</option><?php foreach ($subjects as $row): ?><option value="<?=(int)$row['id']?>" <?= $filters['subject_id']===(int)$row['id']?'selected':'' ?>><?=e($row['title'])?></option><?php endforeach; ?></select></div>
+            <div class="field"><label for="attendance-period">شمارهٔ زنگ</label><input id="attendance-period" type="number" min="1" max="255" name="period_no" value="<?= $filters['period_no'] ?: '' ?>"></div>
         </div>
-        <div class="actions"><button class="btn" type="submit">اعمال فیلتر</button><a class="btn secondary" href="<?= e(url('admin/reports.php')) ?>">پاک کردن فیلترها</a><a class="btn secondary" href="<?= e($exportUrl) ?>">خروجی Excel / CSV</a></div>
+        <div class="actions"><button class="btn" type="submit">نمایش گزارش</button><a class="btn secondary" href="<?=e(url('admin/reports.php'))?>">گزارش امروز</a><a class="btn secondary" href="<?=e($exportUrl)?>">CSV ریز حضور</a></div>
     </form>
 </section>
 <section class="card">
-    <h2>خلاصه کل گزارش</h2>
-    <div class="report-summary">
-        <div class="summary-pill">کل وضعیت‌های ثبت‌شده <strong><?= number_format((int)($totals['total'] ?? 0)) ?></strong></div>
-        <div class="summary-pill">حاضر <strong><?= number_format((int)($totals['present_count'] ?? 0)) ?></strong></div>
-        <div class="summary-pill">غایب <strong><?= number_format((int)($totals['absent_count'] ?? 0)) ?></strong></div>
-        <div class="summary-pill">تأخیر <strong><?= number_format((int)($totals['late_count'] ?? 0)) ?></strong></div>
+    <h2>جلسه‌های درس</h2>
+    <?php if ($hasHistoricalDates): ?><p class="help-text">برنامهٔ روزهای گذشته نسخهٔ تاریخ‌دار ندارد. برای گذشته فقط جلسه‌های موجود نمایش داده می‌شوند. نام دبیر بر اساس تخصیص ذخیره‌شدهٔ فعلی است.</p><?php endif; ?>
+    <p class="help-text">شمارها تعداد وضعیت‌های ثبت‌شده‌اند. برای دیدن نام دانش‌آموزان، عدد هر وضعیت را باز کنید. زنگ بدون ثبت به‌عنوان غیبت شمرده نمی‌شود.</p>
+    <div class="table-wrap">
+        <table>
+            <thead><tr><th>تاریخ و کلاس</th><th>شیفت و زنگ</th><th>درس و دبیر</th><th>وضعیت جلسه</th>
+            <?php foreach ($statuses as $label): ?><th><?=e($label)?></th><?php endforeach; ?><th>کل ثبت‌ها</th></tr></thead>
+            <tbody>
+            <?php foreach ($visibleSessions as $row): ?>
+                <tr data-attendance-session="<?=e((string)$row['session_id'])?>" data-attendance-state="<?=e($row['state'])?>">
+                    <td><strong><?=e(jalali_date_display($row['session_date']))?></strong><small class="table-subtext"><?=e(school_class_label($row))?></small></td>
+                    <td><?=e($row['session_shift']===null?'شیفت نامعلوم':($row['session_shift']==='morning'?'صبح':'عصر'))?><small class="table-subtext"><?=e(session_period_label((int)$row['session_no']))?></small></td>
+                    <td><strong><?=e($row['subject_title'])?></strong><small class="table-subtext"><?=e($row['teacher_name'])?></small>
+                    <?php if ($row['co_teacher_name']): ?><small class="table-subtext">هم‌دبیر <?=e($row['co_teacher_name'])?></small><?php endif; ?></td>
+                    <td><?=e($stateLabels[$row['state']])?></td>
+                    <?php foreach ($statuses as $status=>$label):
+                        $count = (int)$row[$status.'_count'];
+                        $names = $nameGroups[$row['session_id']][$status] ?? [];
+                    ?>
+                        <td data-attendance-count="<?=e($status)?>">
+                            <?php if ($names): ?><details><summary aria-label="<?=e($label.'، '.number_format($count).' ثبت')?>"><?=number_format($count)?></summary>
+                                <ul><?php foreach ($names as $student): ?><li><?=e(full_name($student))?> <bdi><?=e($student['student_code'])?></bdi></li><?php endforeach; ?></ul></details>
+                            <?php else: ?><?=number_format($count)?><?php endif; ?>
+                        </td>
+                    <?php endforeach; ?>
+                    <td data-attendance-count="total"><?=number_format((int)$row['total_count'])?></td>
+                </tr>
+            <?php endforeach; ?>
+            <?php if (!$visibleSessions): ?><tr><td colspan="<?=5+count($statuses)?>" class="empty">جلسه‌ای با این فیلترها پیدا نشد.</td></tr><?php endif; ?>
+            </tbody>
+        </table>
     </div>
+    <?php if ($pageCount>1): ?><nav class="actions" aria-label="صفحه‌بندی جلسات">
+        <?php if ($page>1): ?><a class="btn secondary" href="<?=e(url('admin/reports.php?'.http_build_query($query+['page'=>$page-1])))?>">قبلی</a><?php endif; ?>
+        <span>صفحه <?=number_format($page)?> از <?=number_format($pageCount)?></span>
+        <?php if ($page<$pageCount): ?><a class="btn secondary" href="<?=e(url('admin/reports.php?'.http_build_query($query+['page'=>$page+1])))?>">بعدی</a><?php endif; ?>
+    </nav><?php endif; ?>
 </section>
 <section class="card">
-    <h2>گزارش بر اساس کلاس</h2>
-    <p class="help-text">تعداد حاضر، غایب و تأخیر برای هر کلاس نمایش داده می‌شود. برای دیدن گزارش کامل دانش‌آموزان و جلسات، روی «گزارش کامل کلاس» بزنید.</p>
-    <div class="table-wrap"><table><thead><tr><th>کلاس / پایه / رشته</th><th>سال تحصیلی</th><th>حاضر</th><th>غایب</th><th>تأخیر</th><th>کل رکوردها</th><th>جزئیات</th></tr></thead><tbody>
-    <?php foreach ($classRows as $r):
-        $detailParams = ['id'=>(int)$r['class_id']];
-        if ($filters['date_from'] !== '') $detailParams['date_from'] = $filters['date_from'];
-        if ($filters['date_to'] !== '') $detailParams['date_to'] = $filters['date_to'];
-        if ($filters['teacher_id'] > 0) $detailParams['teacher_id'] = $filters['teacher_id'];
-        $detailUrl = url('admin/class_report.php?'.http_build_query($detailParams));
+    <h2>جمع وضعیت‌های ثبت‌شده به تفکیک کلاس</h2>
+    <div class="table-wrap"><table><thead><tr><th>کلاس</th><?php foreach ($statuses as $label): ?><th><?=e($label)?></th><?php endforeach; ?><th>کل ثبت‌ها</th></tr></thead><tbody>
+    <?php foreach ($classTotals as $id=>$row):
+        $classUrl = url('admin/class_report.php?'.http_build_query(['id'=>$id]+$query));
     ?>
-        <tr>
-            <td><strong><?= e(school_class_label($r)) ?></strong><small class="table-subtext"><?= e($r['class_code']) ?></small></td>
-            <td><?= e($r['year_name']) ?></td>
-            <td><span class="badge success"><?= number_format((int)$r['present_count']) ?></span></td>
-            <td><span class="badge danger"><?= number_format((int)$r['absent_count']) ?></span></td>
-            <td><span class="badge warning"><?= number_format((int)$r['late_count']) ?></span></td>
-            <td><?= number_format((int)$r['total_count']) ?></td>
-            <td><a class="btn small" href="<?= e($detailUrl) ?>">گزارش کامل کلاس</a></td>
-        </tr>
+        <tr data-attendance-class="<?=$id?>"><td><a href="<?=e($classUrl)?>"><?=e(school_class_label($row))?></a></td>
+        <?php foreach ($statuses as $status=>$label): ?><td><?=number_format($row['counts'][$status.'_count'])?></td><?php endforeach; ?>
+        <td><?=number_format($row['counts']['total_count'])?></td></tr>
     <?php endforeach; ?>
-    <?php if (!$classRows): ?><tr><td colspan="7" class="empty">کلاسی برای نمایش پیدا نشد.</td></tr><?php endif; ?>
+    <tr data-attendance-total><th>جمع گزارش</th><?php foreach ($statuses as $status=>$label): ?><td><?=number_format($totals[$status.'_count'])?></td><?php endforeach; ?><td><?=number_format($totals['total_count'])?></td></tr>
     </tbody></table></div>
 </section>
+<?php if ($historicalClasses): ?>
+<section class="card"><details>
+    <summary>سوابق کلاس‌های سال‌های قبل</summary>
+    <form method="get" action="<?=e(url('admin/class_report.php'))?>">
+        <div class="form-grid"><div class="field"><label for="attendance-history-class">کلاس و سال گذشته</label>
+        <select id="attendance-history-class" name="id" required><option value="">انتخاب کلاس</option>
+            <?php foreach ($historicalClasses as $row): ?><option value="<?=(int)$row['id']?>"><?=e(school_class_label($row).' · '.$row['year_name'])?></option><?php endforeach; ?>
+        </select></div></div>
+        <div class="actions"><button class="btn secondary" type="submit">نمایش سابقهٔ کلاس</button></div>
+    </form>
+</details></section>
+<?php endif; ?>
 <?php require __DIR__.'/../includes/footer.php'; ?>

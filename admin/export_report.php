@@ -14,15 +14,25 @@ require __DIR__.'/../includes/app.php';
 require_admin();
 require __DIR__.'/report_lib.php';
 
-foreach (['status','date_from','date_to','q'] as $filter) {
-    if (isset($_GET[$filter]) && !is_string($_GET[$filter])) {
-        http_response_code(422);
-        exit('فیلتر گزارش معتبر نیست.');
-    }
+$daily = ($_GET['view'] ?? '') === 'daily';
+$classHistory = ($_GET['view'] ?? '') === 'class_history';
+$filters = attendance_report_filters($daily);
+if ($daily || $classHistory) {
+    $filters['status'] = '';
+    $filters['q'] = '';
 }
-$filters=attendance_report_filters();
-[$baseSql,$params]=attendance_report_query($filters);
-$sql="SELECT ses.session_date,ses.session_no,(SELECT ts.shift FROM teaching_schedule ts WHERE ts.id=ses.schedule_id) session_shift,st.student_code,st.first_name,st.last_name,st.national_code,c.name class_name,c.code class_code,g.name grade_name,m.title major_title,ay.name year_name,sub.title subject_title,u.first_name teacher_first,u.last_name teacher_last,ar.status".$baseSql.' ORDER BY ses.session_date DESC,ses.session_no,c.name,st.last_name,st.first_name';
+if ($classHistory && $filters['class_id'] < 1) {
+    http_response_code(422);
+    exit('برای خروجی تاریخی، کلاس معتبر انتخاب کنید.');
+}
+[$baseSql,$params] = attendance_report_query($filters,$classHistory);
+$sql = "SELECT ses.session_date,ses.session_no,ts.shift session_shift,
+    st.student_code,st.first_name,st.last_name,
+    CASE WHEN ay.is_current=1 THEN st.national_code ELSE NULL END national_code,
+    c.name class_name,c.code class_code,
+    g.name grade_name,m.title major_title,ay.name year_name,sub.title subject_title,
+    u.first_name teacher_first,u.last_name teacher_last,ar.status".$baseSql.
+    ' ORDER BY ses.session_date DESC,c.id,ts.shift,ses.session_no,ses.id,st.last_name,st.first_name,st.id';
 
 try {
     $stmt=$pdo->prepare($sql);
