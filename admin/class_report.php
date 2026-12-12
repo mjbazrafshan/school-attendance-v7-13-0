@@ -42,8 +42,8 @@ $filters['q'] = '';
     $rosterStmt->execute([...$baseParams,$classId]);
     $studentRows = $rosterStmt->fetchAll();
 
-    $detailSql = "SELECT ses.session_date,ses.session_no,ts.shift session_shift,
-            sub.title subject_title,u.first_name teacher_first,u.last_name teacher_last,
+    $detailSql = "SELECT ses.session_date,ses.session_no,COALESCE(hs.shift,ses.lesson_shift,ts.shift) session_shift,
+            COALESCE(hs.subject_label,sub.title) subject_title,u.first_name teacher_first,u.last_name teacher_last,
             st.student_code,st.first_name,st.last_name,ar.status".$baseSql.
         ' ORDER BY ses.session_date DESC,ses.session_no,sub.title,ses.id,st.last_name,st.first_name,st.id LIMIT 1000';
     $detailStmt = $pdo->prepare($detailSql);

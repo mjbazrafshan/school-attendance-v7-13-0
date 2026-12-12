@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 4 ]]; then
-    echo 'Usage: release_rehearsal.sh FULL.zip UPDATE.zip SOURCE_SHA CANDIDATE_TREE_SHA' >&2
+if [[ $# != 4 && $# != 5 ]]; then
+    echo 'Usage: release_rehearsal.sh FULL.zip UPDATE.zip SOURCE_SHA CANDIDATE_TREE_SHA_OR_DASH [MIGRATION.zip]' >&2
     exit 2
 fi
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)

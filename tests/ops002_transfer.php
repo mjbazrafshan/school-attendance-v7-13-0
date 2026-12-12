@@ -126,7 +126,9 @@ function ops_transfer(OpsPdo $db, OpsPdo $writer, string $password): void
     $afterWrite = transfer_snapshot($db);
     stab_check($snapshot['tables']['academic_years'] !== $afterWrite['tables']['academic_years']
         && $snapshot['tables']['users'] !== $afterWrite['tables']['users'], 'consistent read sees neither change across two tables');
-    stab_check(count($snapshot['tables']) === 77, 'entire schema plus the synthetic precision fixture is included');
+    stab_check(count($snapshot['tables']) === 82
+        && isset($snapshot['tables']['attendance_timetable_ranges'],$snapshot['tables']['attendance_roster_intervals']),
+        '76 original tables, five historical attendance tables, and the precision fixture are included');
     $bytes = transfer_encrypt($snapshot, $password);
     $snapshot = transfer_decrypt($bytes, $password);
     $hash = hash('sha256', $bytes);

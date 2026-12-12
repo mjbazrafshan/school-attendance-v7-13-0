@@ -1,8 +1,10 @@
 """Validate the actual candidate ZIPs and prepare only disposable rehearsal inputs."""
 import argparse
 import hashlib
+import io
 from pathlib import Path
 import sys
+import zipfile
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
@@ -36,10 +38,11 @@ def main():
     parser.add_argument("update", type=Path)
     parser.add_argument("source")
     parser.add_argument("candidate")
+    parser.add_argument("migration", type=Path, nargs="?")
     args = parser.parse_args()
     for package_type, archive in (("full", args.full), ("update", args.update)):
         _, expected = release.package(SimpleNamespace(
-            type=package_type, source=args.source, candidate_tree=args.candidate,
+            type=package_type, source=args.source, candidate_tree=None if args.candidate == "-" else args.candidate,
             expect_version="7.11.4.4", base=release.OLD_BASE if package_type == "update" else None,
         ))
         if archive.stat().st_size > release.TOTAL_LIMIT:
@@ -59,7 +62,19 @@ def main():
     for path in release.TEMPLATE_HEADERS.keys() | release.PROTECTIONS:
         base_files[path] = base.read(path)
     release.write_extracted(args.work / "installed", base_files)
-    target = release.Source(args.candidate)
+    target = release.Source(args.source if args.candidate == "-" else args.candidate)
+    if release.ATT001_SQL in target.entries:
+        migration, expected = release.attendance_migration(target)
+        if args.migration is None or args.migration.stat().st_size != len(expected):
+            raise release.ReleaseError("The required separate ATT-001 migration archive is missing")
+        data = args.migration.read_bytes()
+        if data != expected or release.sha(data) != migration["archive_sha256"]:
+            raise release.ReleaseError("The separate ATT-001 migration archive differs")
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            release.write_extracted(args.work / "migration", {name: archive.read(name) for name in archive.namelist()})
+        print("PASS exact separate ATT-001 migration archive")
+    elif args.migration is not None:
+        raise release.ReleaseError("Unexpected migration archive")
     history = release.Source(HISTORY).read(release.SCHEMA)
     if hashlib.sha256(history).hexdigest() != HISTORY_SHA256:
         raise release.ReleaseError("Historical rehearsal schema failed its pinned checksum")

@@ -10,7 +10,7 @@
 
 require __DIR__.'/../includes/app.php';
 require_real_admin();
-require __DIR__.'/../includes/schedule_helpers.php';
+require __DIR__.'/../includes/attendance_history.php';
 $pageTitle='بررسی جلسات قدیمی بدون زمان‌بندی مشخص';
 if (is_post()) {
     verify_csrf();
@@ -20,27 +20,33 @@ if (is_post()) {
         if ($sessionId<1 || $slotId<1 || ($_POST['confirm']??'')!=='yes')
             throw new RuntimeException('تأیید و انتخاب زنگ معتبر الزامی است.');
         $pdo->beginTransaction();
-        $q=$pdo->prepare('SELECT id,assignment_id,session_no,session_date,schedule_id FROM attendance_sessions WHERE id=? FOR UPDATE');
+        $q=$pdo->prepare('SELECT s.id,s.assignment_id,s.session_no,s.session_date,s.schedule_id,
+                a.class_id,c.academic_year_id FROM attendance_sessions s
+            JOIN teaching_assignments a ON a.id=s.assignment_id JOIN school_classes c ON c.id=a.class_id WHERE s.id=?');
         $q->execute([$sessionId]);$session=$q->fetch();
-        if (!$session || $session['schedule_id']!==null) throw new RuntimeException('جلسه پیدا نشد یا قبلاً به برنامه متصل شده است.');
-        $q=$pdo->prepare('SELECT id,assignment_id,weekday,period_no,shift FROM teaching_schedule WHERE id=? FOR UPDATE');
+        if (!$session || $session['schedule_id']!==null) throw new AttendanceHistoryError('جلسه پیدا نشد یا قبلاً به برنامه متصل شده است.');
+        attendance_lock_class($pdo,(int)$session['class_id'],(int)$session['academic_year_id'],false);
+        $q=$pdo->prepare('SELECT id schedule_id,assignment_id,weekday,period_no,shift FROM teaching_schedule WHERE id=? FOR UPDATE');
         $q->execute([$slotId]);$slot=$q->fetch();
-        $weekday=((int)(new DateTimeImmutable($session['session_date']))->format('w')+1)%7;
         if (!$slot || (int)$slot['assignment_id']!==(int)$session['assignment_id'] ||
-            (int)$slot['period_no']!==(int)$session['session_no'] || (int)$slot['weekday']!==$weekday) {
-            throw new RuntimeException('زنگ انتخاب‌شده با درس، روز هفته و شماره زنگ جلسه قدیمی سازگار نیست.');
+            (int)$slot['period_no']!==(int)$session['session_no'] || (int)$slot['weekday']!==attendance_history_day($session['session_date'])) {
+            throw new AttendanceHistoryError('زنگ انتخاب‌شده با درس، روز هفته و شماره زنگ جلسه قدیمی سازگار نیست.');
         }
-        $q=$pdo->prepare('SELECT id FROM attendance_sessions WHERE schedule_id=? AND session_date=? AND id<>? LIMIT 1 FOR UPDATE');
-        $q->execute([$slotId,$session['session_date'],$sessionId]);
-        if ($q->fetchColumn()) throw new RuntimeException('این زمان در همان تاریخ جلسه دیگری دارد؛ ادغام خودکار اطلاعات مجاز نیست.');
-        $pdo->prepare('UPDATE attendance_sessions SET schedule_id=? WHERE id=? AND schedule_id IS NULL')->execute([$slotId,$sessionId]);
+        $actor=(int)current_user()['id'];
+        $context=attendance_history_current_slot($pdo,$slot + $session,$session['session_date']);
+        if (attendance_bind_bell($pdo,$context,$session['session_date'],$actor,$sessionId)!==$sessionId) {
+            throw new AttendanceHistoryError('هویت نوبت با جلسهٔ انتخاب‌شده تطبیق ندارد.');
+        }
+        $linked=$pdo->prepare('UPDATE attendance_sessions SET schedule_id=? WHERE id=? AND schedule_id IS NULL');
+        $linked->execute([$slotId,$sessionId]);
+        if ($linked->rowCount()!==1) throw new AttendanceHistoryError('این جلسه قبلاً به برنامه متصل شده است.');
         $pdo->prepare('INSERT INTO legacy_session_link_log(session_id,new_schedule_id,linked_by) VALUES(?,?,?)')
             ->execute([$sessionId,$slotId,(int)current_user()['id']]);
         $pdo->commit();
         set_flash('success','جلسه قدیمی با تأیید مدیر به زنگ انتخابی متصل شد.');
     } catch (Throwable $e) {
         if ($pdo->inTransaction())$pdo->rollBack();
-        set_flash('error',$e instanceof RuntimeException?$e->getMessage():db_error_message($e));
+        set_flash('error',$e instanceof AttendanceHistoryError?$e->getMessage():db_error_message($e));
     }
     redirect('admin/legacy_sessions.php');
 }
@@ -50,8 +56,8 @@ $rows=$pdo->query("SELECT ses.id,ses.assignment_id,ses.session_date,ses.session_
     FROM attendance_sessions ses JOIN teaching_assignments ta ON ta.id=ses.assignment_id
     JOIN school_classes c ON c.id=ta.class_id JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id JOIN subjects sub ON sub.id=ta.subject_id
     JOIN users u ON u.id=ta.teacher_user_id
-    WHERE ses.schedule_id IS NULL ORDER BY ses.session_date DESC,ses.id DESC LIMIT 100")->fetchAll();
-$total=(int)$pdo->query('SELECT COUNT(*) FROM attendance_sessions WHERE schedule_id IS NULL')->fetchColumn();
+    WHERE ses.schedule_id IS NULL AND ses.confirmed_slot_id IS NULL ORDER BY ses.session_date DESC,ses.id DESC LIMIT 100")->fetchAll();
+$total=(int)$pdo->query('SELECT COUNT(*) FROM attendance_sessions WHERE schedule_id IS NULL AND confirmed_slot_id IS NULL')->fetchColumn();
 $slotQuery=$pdo->prepare('SELECT ts.id,ts.weekday,ts.shift,ts.period_no,ts.active,
     (SELECT COUNT(*) FROM attendance_sessions s WHERE s.schedule_id=ts.id AND s.session_date=?) used
     FROM teaching_schedule ts WHERE ts.assignment_id=? AND ts.weekday=? AND ts.period_no=? ORDER BY ts.shift,ts.id');

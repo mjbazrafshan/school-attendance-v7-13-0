@@ -2,6 +2,7 @@ admin/academic_years.php
 admin/access_control.php
 admin/assessments.php
 admin/assignments.php
+admin/attendance_history.php
 admin/attendance_settings.php
 admin/audit_log.php
 admin/bulk_reset.php
@@ -62,6 +63,9 @@ includes/academic_bulk_reset.php
 includes/admin_assessment_service.php
 includes/admin_permissions.php
 includes/app.php
+includes/att001_schema.php
+includes/attendance_confirmation.php
+includes/attendance_history.php
 includes/auth_security.php
 includes/class_labels.php
 includes/cleanup_test_teacher.php

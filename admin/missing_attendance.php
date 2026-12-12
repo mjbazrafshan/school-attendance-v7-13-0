@@ -20,13 +20,13 @@ $labels = attendance_report_state_labels();
 $counts = array_fill_keys(array_keys($labels),0);
 foreach ($rows as $row) $counts[$row['state']]++;
 $visible = array_values(array_filter($rows,static fn(array $row) =>
-    $show === 'all' || ($show === 'complete' ? $row['state'] === 'registered' : $row['state'] !== 'registered')));
+    $show === 'all' || ($show === 'complete' ? $row['state'] === 'registered' : !in_array($row['state'],['registered','cancelled'],true))));
 $reportUrl = url('admin/reports.php?'.http_build_query(attendance_report_filters_url($filters)));
 require __DIR__.'/../includes/header.php';
 ?>
 <section class="card">
 <h2>پایش روزانهٔ جلسات</h2>
-<p class="help-text"><?php if ($date < $today): ?>برنامهٔ این روز به‌صورت تاریخی در دسترس نیست. فقط جلسه‌های ذخیره‌شده نمایش داده می‌شوند.<?php else: ?>زنگ‌های امروز از برنامهٔ جاری و فهرست فعال امروز بررسی می‌شوند. زنگ بدون ثبت، غیبت دانش‌آموز محسوب نمی‌شود.<?php endif; ?></p>
+<p class="help-text"><?php if ($date < $today): ?>برای کلاس‌های بی‌مدرک، برنامهٔ این روز به‌صورت تاریخی در دسترس نیست. زنگ‌های تأییدشده و سوابق موجود نمایش داده می‌شوند.<?php else: ?>زنگ‌های امروز از برنامهٔ جاری و فهرست فعال امروز بررسی می‌شوند. زنگ بدون ثبت، غیبت دانش‌آموز محسوب نمی‌شود.<?php endif; ?></p>
 <form method="get" class="filters">
 <label>تاریخ شمسی / میلادی<input class="jalali-date" readonly name="date" value="<?=e(jalali_date_display($date))?>" required></label>
 <label>نمایش<select name="show"><option value="pending" <?=$show==='pending'?'selected':''?>>نیازمند پیگیری</option><option value="all" <?=$show==='all'?'selected':''?>>همه</option><option value="complete" <?=$show==='complete'?'selected':''?>>دارای ثبت</option></select></label>
@@ -42,7 +42,7 @@ require __DIR__.'/../includes/header.php';
 <div class="table-wrap"><table><thead><tr><th>کلاس / درس</th><th>دبیر</th><th>شیفت و زنگ</th><th>ثبت‌ها</th><th>وضعیت</th></tr></thead><tbody>
 <?php foreach ($visible as $row): ?>
 <tr data-attendance-state="<?=e($row['state'])?>">
-<td><strong><?=e(school_class_label($row))?></strong><small class="table-subtext"><?=e($row['subject_title'])?></small></td>
+<td><strong><?=e($row['confirmed_class_label'] ?? school_class_label($row))?></strong><small class="table-subtext"><?=e($row['subject_title'])?></small></td>
 <td><?=e($row['teacher_name'])?></td>
 <td><?=e($row['session_shift']===null?'شیفت نامعلوم':($row['session_shift']==='morning'?'صبح':'عصر'))?><small class="table-subtext"><?=e(session_period_label((int)$row['session_no']))?></small>
 <?php if (!empty($row['space_name'])): ?><small class="table-subtext"><?=e(($row['building_name'] ? $row['building_name'].' / ' : '').$row['space_name'])?></small><?php endif; ?></td>

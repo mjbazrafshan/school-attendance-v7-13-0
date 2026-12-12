@@ -545,6 +545,7 @@ try {
     $fixture=export_http_fixtures($pdo);
 
     stab_copy_webroot($root,$temporary.'/app');
+    stab_expose_downstream_schema_faults($temporary.'/app');
     $paths=['admin/data_export.php','admin/export_report.php','admin/finance_reports.php','admin/login_history.php',
         'admin/registration_participation.php','admin/report_lib.php','includes/data_transfer.php','includes/export_temp_files.php',
         'includes/registration_participation.php','includes/finance_installment_service.php','includes/finance_ledger.php'];

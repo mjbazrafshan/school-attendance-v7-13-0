@@ -153,6 +153,7 @@ function release_r1_http(array $settings): void
 
         $app="$temp/app";
         sec_copy_webroot($root,$app);
+        stab_expose_downstream_schema_faults($app);
         foreach (['register.php','teacher/attendance.php','teacher/discipline.php','student/grades.php',
             'includes/discipline_page.php','includes/course_grades.php','includes/finance_ledger.php',
             'includes/finance_installment_service.php','includes/finance_rules_service.php','admin/finance_rules.php',

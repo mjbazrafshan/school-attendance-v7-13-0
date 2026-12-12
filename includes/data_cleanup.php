@@ -183,6 +183,9 @@ function cleanup_execute(PDO $pdo,int $adminId,string $type,int $id,bool $purgeH
   if(!$q->fetchColumn())throw new RuntimeException('رکورد پیدا نشد یا قابل حذف نیست.');
   $summary=[];
   if($type==='student'){
+    if (cleanup_count($pdo,'attendance_roster_intervals','student_id',$id)>0) {
+      throw new RuntimeException('عضویت تأییدشدهٔ حضور گذشته باید حفظ شود. به جای حذف، حساب را غیرفعال کنید.');
+    }
     $summary=cleanup_student_counts($pdo,$id);
     $hasHistory=($summary['حضور و غیاب']>0 || $summary['تاریخچه تغییر حضور']>0 || $summary['موارد انضباطی']>0 || $summary['نمره‌های درسی']>0 || $summary['امتیازهای کلاسی']>0 || $summary['تاریخچه تغییر نمرات']>0);
     if($hasHistory && !$purgeHistory)throw new RuntimeException('این دانش‌آموز دارای حضور و غیاب، نمره درسی یا سابقه انضباطی است. برای حذف کامل، گزینه مخصوص پاک‌سازی سوابق را آگاهانه تأیید کنید.');

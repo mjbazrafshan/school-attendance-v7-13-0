@@ -102,7 +102,7 @@ final class RecoveryMaintenance
         }
     }
 
-    public function begin(callable $closeSession, int $milliseconds = 5000): void
+    public function begin(callable $closeSession, int $milliseconds = 5000, ?string $upgradeId = null): void
     {
         // An admitted request must never wait for the gate while retaining its shared lock.
         if (!$this->admitted || !@flock($this->gate, LOCK_EX | LOCK_NB)) throw new RecoveryUnavailable();
@@ -110,13 +110,16 @@ final class RecoveryMaintenance
         $marker = $this->open('maintenance', 'x+b');
         $this->maintenance = true;
         try {
+            if ($upgradeId !== null && (fwrite($marker,$upgradeId)!==strlen($upgradeId) || !fflush($marker))) {
+                throw new RecoveryUnavailable();
+            }
             if (!@fsync($marker)) throw new RecoveryUnavailable();
             $closeSession();
             if (!flock($this->requests, LOCK_UN)) throw new RecoveryUnavailable();
             $this->admitted = false;
             if (!$this->waitFor($this->requests, LOCK_EX, $milliseconds)) throw new RecoveryUnavailable();
         } catch (Throwable $failure) {
-            $this->complete(); // No database transaction has started.
+            if ($upgradeId === null) $this->complete(); // No restore transaction has started.
             throw $failure;
         } finally {
             fclose($marker);
@@ -132,13 +135,40 @@ final class RecoveryMaintenance
         $this->maintenance = false;
     }
 
+    /** Leave the marker in place after this CLI process releases its exclusive locks. */
+    public function beginUpgrade(): string
+    {
+        if (PHP_SAPI !== 'cli') throw new RecoveryUnavailable();
+        $id = bin2hex(random_bytes(32));
+        $this->admit();
+        $this->begin(static function (): void {},5000,$id);
+        return $id;
+    }
+
+    /** Reacquire exclusive ownership of an interrupted ATT-001 maintenance window. */
+    public function holdUpgrade(): string
+    {
+        if (PHP_SAPI !== 'cli' || $this->admitted || !@flock($this->gate,LOCK_EX|LOCK_NB)
+            || !@flock($this->requests,LOCK_EX|LOCK_NB)) throw new RecoveryUnavailable();
+        $marker = $this->open('maintenance','rb');
+        try {
+            $id = stream_get_contents($marker,65);
+            if (!is_string($id) || !preg_match('/\A[a-f0-9]{64}\z/',$id)) throw new RecoveryUnavailable();
+        } finally {
+            fclose($marker);
+        }
+        $this->maintenance = true;
+        return $id;
+    }
+
     /** Called under the service UID only after manual verification of the database outcome. */
     public function operatorReopen(): void
     {
         if (PHP_SAPI !== 'cli' || $this->admitted || !@flock($this->gate, LOCK_EX | LOCK_NB)
             || !@flock($this->requests, LOCK_EX | LOCK_NB)) throw new RecoveryUnavailable();
         $path = $this->path('maintenance');
-        if (!$this->ownedFile($this->stat($path)) || !@unlink($path)) throw new RecoveryUnavailable();
+        $stat = $this->stat($path);
+        if (!$this->ownedFile($stat) || $stat['size']!==0 || !@unlink($path)) throw new RecoveryUnavailable();
     }
 
     public function storePreview(string $bytes): string

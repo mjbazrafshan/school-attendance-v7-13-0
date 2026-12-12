@@ -127,7 +127,18 @@ function transfer_scope_sql(string $table,array $columns,int $yearId,int $classI
     elseif ($table==='students') {$classExpr='t.class_id';}
     elseif (in_array('class_id',$columns,true)) {$classExpr='t.class_id';}
     elseif (in_array('academic_year_id',$columns,true)) {$yearExpr='t.academic_year_id';}
-    elseif (in_array($table,['teaching_schedule','attendance_sessions','course_assessments','course_grade_adjustments','course_grade_audit'],true)) {
+    elseif (in_array($table,['attendance_timetable_slots','attendance_timetable_cancellations','attendance_roster_intervals'],true)) {
+        if ($table==='attendance_timetable_slots') {
+            $joins=' JOIN attendance_timetable_ranges range_scope ON range_scope.id=t.range_id';
+        } elseif ($table==='attendance_timetable_cancellations') {
+            $joins=' JOIN attendance_timetable_slots slot_scope ON slot_scope.id=t.slot_id
+                JOIN attendance_timetable_ranges range_scope ON range_scope.id=slot_scope.range_id';
+        } else {
+            $joins=' JOIN attendance_roster_ranges range_scope ON range_scope.id=t.range_id';
+        }
+        $classExpr='range_scope.class_id';
+        $yearExpr='range_scope.academic_year_id';
+    } elseif (in_array($table,['teaching_schedule','attendance_sessions','course_assessments','course_grade_adjustments','course_grade_audit'],true)) {
         if ($table==='teaching_schedule') $assign='t.assignment_id';
         elseif ($table==='attendance_sessions') $assign='t.assignment_id';
         elseif ($table==='course_assessments') $assign='t.assignment_id';

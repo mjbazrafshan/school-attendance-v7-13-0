@@ -46,21 +46,23 @@ function attendance_report_filters_url(array $filters): array
 }
 
 /** Class history is available only in the scope of one explicitly selected class. */
-function attendance_report_scope(array $filters, string $periodColumn, bool $classHistory = false): array
+function attendance_report_scope(array $filters, string $periodColumn, bool $classHistory = false, bool $snapshot = false): array
 {
     if ($classHistory && $filters['class_id'] < 1) {
         throw new LogicException('A class is required for attendance history.');
     }
     $where = $classHistory ? [] : ['ay.is_current=1'];
     $params = [];
-    foreach (['class_id' => 'c.id', 'subject_id' => 'ta.subject_id', 'period_no' => $periodColumn] as $filter => $column) {
+    foreach (['class_id' => 'c.id', 'subject_id' => $snapshot ? 'COALESCE(hs.subject_id,ta.subject_id)' : 'ta.subject_id', 'period_no' => $periodColumn] as $filter => $column) {
         if ($filters[$filter] > 0) {
             $where[] = "$column = ?";
             $params[] = $filters[$filter];
         }
     }
     if ($filters['teacher_id'] > 0) {
-        $where[] = '(ta.teacher_user_id = ? OR ta.co_teacher_user_id = ?)';
+        $where[] = $snapshot
+            ? '(COALESCE(hs.teacher_id,ta.teacher_user_id)=? OR CASE WHEN hs.id IS NULL THEN ta.co_teacher_user_id ELSE hs.co_teacher_id END=?)'
+            : '(ta.teacher_user_id = ? OR ta.co_teacher_user_id = ?)';
         array_push($params, $filters['teacher_id'], $filters['teacher_id']);
     }
     return [$where, $params];
@@ -75,9 +77,11 @@ function attendance_report_session_source(array $filters, bool $classHistory = f
         JOIN majors m ON m.id=c.major_id
         JOIN academic_years ay ON ay.id=c.academic_year_id
         JOIN subjects sub ON sub.id=ta.subject_id
-        JOIN users u ON u.id=ta.teacher_user_id
+        LEFT JOIN attendance_timetable_slots hs ON hs.id=ses.confirmed_slot_id
+        LEFT JOIN attendance_timetable_ranges hr ON hr.id=hs.range_id
+        JOIN users u ON u.id=COALESCE(hs.teacher_id,ta.teacher_user_id)
         LEFT JOIN teaching_schedule ts ON ts.id=ses.schedule_id AND ts.assignment_id=ta.id AND ts.period_no=ses.session_no";
-    [$where, $params] = attendance_report_scope($filters, 'ses.session_no', $classHistory);
+    [$where, $params] = attendance_report_scope($filters, 'ses.session_no', $classHistory,true);
     if ($filters['date_from'] !== '') {
         $where[] = 'ses.session_date >= ?';
         $params[] = $filters['date_from'];
@@ -169,38 +173,88 @@ function attendance_report_today_slots(PDO $pdo, array $filters, string $today):
     return array_column($stmt->fetchAll(), null, 'schedule_id');
 }
 
+function attendance_report_confirmed_slots(PDO $pdo, array $filters, string $today): array
+{
+    $from = $filters['date_from'] ?: '1000-01-01';
+    $to = min($filters['date_to'] ?: $today,$today);
+    if ($to < $from) return [];
+    [$where,$params] = attendance_report_scope($filters,'hs.period_no',false,true);
+    $where[] = 'hr.valid_from<=? AND hr.valid_until>?';
+    array_push($params,$to,$from);
+    $q = $pdo->prepare("SELECT hs.id confirmed_id,hr.class_id,hr.class_label confirmed_class_label,
+        hr.valid_from,hr.valid_until,hs.weekday,hs.shift session_shift,hs.period_no session_no,hs.subject_label subject_title,
+        TRIM(CONCAT(u.first_name,' ',u.last_name)) teacher_name,TRIM(CONCAT(co.first_name,' ',co.last_name)) co_teacher_name
+        FROM attendance_timetable_slots hs JOIN attendance_timetable_ranges hr ON hr.id=hs.range_id
+        JOIN school_classes c ON c.id=hr.class_id JOIN academic_years ay ON ay.id=hr.academic_year_id
+        JOIN teaching_assignments ta ON ta.id=hs.assignment_id
+        JOIN users u ON u.id=hs.teacher_id LEFT JOIN users co ON co.id=hs.co_teacher_id WHERE ".implode(' AND ',$where));
+    $q->execute($params);
+    $cancels = $pdo->prepare('SELECT slot_id,lesson_date FROM attendance_timetable_cancellations WHERE lesson_date>=? AND lesson_date<=?');
+    $cancels->execute([$from,$to]);
+    $cancelled = [];
+    foreach ($cancels as $row) $cancelled[$row['slot_id'].'/'.$row['lesson_date']] = true;
+    $rows = [];
+    foreach ($q as $slot) {
+        $day = new DateTimeImmutable(max($from,$slot['valid_from']));
+        $offset = ((int)$slot['weekday']-(((int)$day->format('w')+1)%7)+7)%7;
+        for ($day=$day->modify("+$offset days");; $day=$day->modify('+7 days')) {
+            $date = $day->format('Y-m-d');
+            if ($date>$to || $date>=$slot['valid_until']) break;
+            $bell = $slot['class_id'].'/'.$date.'/'.$slot['session_no'].'/'.$slot['session_shift'];
+            $state = isset($cancelled[$slot['confirmed_id'].'/'.$date]) ? 'cancelled' : 'confirmed_missing';
+            $rows[$bell] = $slot+['session_date'=>$date,'session_id'=>null,'schedule_id'=>null,'state'=>$state]+attendance_report_totals([]);
+        }
+    }
+    return $rows;
+}
+
 function attendance_report_sessions(PDO $pdo, array $filters, string $today): array
 {
     $expectedSlots = attendance_report_today_slots($pdo,$filters,$today);
+    $confirmedSlots = attendance_report_confirmed_slots($pdo,$filters,$today);
     [$source, $where, $params] = attendance_report_session_source($filters);
-    $columns = "ses.id session_id,ses.session_date,ses.session_no,ts.id schedule_id,ts.shift session_shift,
-        c.id class_id,c.name class_name,c.code class_code,g.name grade_name,m.title major_title,sub.title subject_title,
+    $columns = "ses.id session_id,ses.session_date,ses.session_no,ts.id schedule_id,hs.id confirmed_id,
+        COALESCE(hs.shift,ses.lesson_shift,ts.shift) session_shift,hr.class_label confirmed_class_label,
+        c.id class_id,c.name class_name,c.code class_code,g.name grade_name,m.title major_title,
+        COALESCE(hs.subject_label,sub.title) subject_title,
         TRIM(CONCAT(u.first_name,' ',u.last_name)) teacher_name,TRIM(CONCAT(co.first_name,' ',co.last_name)) co_teacher_name";
     $stmt = $pdo->prepare('SELECT '.$columns.','.attendance_report_count_columns().$source.
-        ' LEFT JOIN users co ON co.id=ta.co_teacher_user_id LEFT JOIN attendance_records ar ON ar.session_id=ses.id
+        ' LEFT JOIN users co ON co.id=CASE WHEN hs.id IS NULL THEN ta.co_teacher_user_id ELSE hs.co_teacher_id END LEFT JOIN attendance_records ar ON ar.session_id=ses.id
           WHERE '.implode(' AND ', $where).
-        " GROUP BY ses.id,ses.session_date,ses.session_no,ts.id,ts.shift,c.id,c.name,c.code,g.name,m.title,sub.title,
+        " GROUP BY ses.id,ses.session_date,ses.session_no,ts.id,ts.shift,hs.id,hs.shift,ses.lesson_shift,
+          hr.class_label,c.id,c.name,c.code,g.name,m.title,hs.subject_label,sub.title,
           u.first_name,u.last_name,co.first_name,co.last_name");
     $stmt->execute($params);
     $rows = $stmt->fetchAll();
+    $occupied = [];
     foreach ($rows as &$row) {
+        $bell = $row['class_id'].'/'.$row['session_date'].'/'.$row['session_no'].'/';
+        if ($row['session_shift'] === null) {
+            unset($confirmedSlots[$bell.'morning'],$confirmedSlots[$bell.'afternoon']);
+            $occupied[$bell.'morning'] = $occupied[$bell.'afternoon'] = true;
+        } else {
+            unset($confirmedSlots[$bell.$row['session_shift']]);
+            $occupied[$bell.$row['session_shift']] = true;
+        }
         $slot = $row['session_date'] === $today ? ($expectedSlots[$row['schedule_id']] ?? null) : null;
         if ($slot) {
             unset($expectedSlots[$row['schedule_id']]);
             $row += $slot;
         }
-        if ($row['schedule_id'] === null) {
+        if ($row['session_shift'] === null) {
             $row['state'] = 'legacy';
         } elseif ((int)$row['total_count'] === 0) {
-            $row['state'] = $slot ? 'missing' : 'unverified';
+            $row['state'] = $row['confirmed_id'] ? 'confirmed_missing' : ($slot ? 'missing' : 'unverified');
         } else {
             $row['state'] = $slot && (int)$row['total_count'] < (int)$slot['expected_count'] ? 'partial' : 'registered';
         }
     }
     unset($row);
     foreach ($expectedSlots as $slot) {
-        $rows[] = $slot + ['session_id' => null, 'session_date' => $today, 'state' => 'missing'] + attendance_report_totals([]);
+        $bell = $slot['class_id'].'/'.$today.'/'.$slot['session_no'].'/'.$slot['session_shift'];
+        if (!isset($confirmedSlots[$bell]) && !isset($occupied[$bell])) $rows[] = $slot + ['session_id' => null, 'session_date' => $today, 'state' => 'missing'] + attendance_report_totals([]);
     }
+    array_push($rows,...array_values($confirmedSlots));
     $shiftOrder = ['morning'=>0, 'afternoon'=>1];
     usort($rows, static fn(array $a, array $b)=>
         strcmp($b['session_date'],$a['session_date']) ?:
@@ -214,6 +268,8 @@ function attendance_report_state_labels(): array
     return [
         'registered' => 'دارای ثبت حضور',
         'missing' => 'زنگ تأییدشدهٔ برنامه جاری، بدون ثبت',
+        'confirmed_missing' => 'زنگ تأییدشدهٔ تاریخی، بدون ثبت',
+        'cancelled' => 'زنگ لغوشده',
         'partial' => 'ثبت ناقص بر اساس فهرست امروز',
         'legacy' => 'سابقهٔ قدیمی، مشخصات زنگ نامعلوم',
         'unverified' => 'جلسهٔ بدون ثبت، برنامهٔ روز نامعلوم',

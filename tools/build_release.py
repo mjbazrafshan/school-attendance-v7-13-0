@@ -24,6 +24,14 @@ FORMAT = 1
 OLD_BASE = "524a0140025bd92a76c64ba34651e46f20bbbdb0"
 SCHEMA = "database/schema.sql"
 SCHEMA_HASH = "d43ec2312caee5cfaee70a6e13c098b4c0a7dad95537e5a85efc5a259effa9f3"
+ATT001_SQL = "database/upgrade_att001.sql"
+ATT001_MANIFEST = "tools/att001-schema.json"
+ATT001_RUNNER = "tools/att001_migrate.php"
+ATT001_GUIDE = "docs/ATTENDANCE_HISTORY_ADMIN_FA.md"
+ATT001_TEACHER_GUIDE = "docs/ATTENDANCE_TEACHER_FA.md"
+ATT001_SQL_HASH = "e6424cc9c998721111b2b51704a5a5017ec34c7ece4f36551613eb2bc0e6ee2e"
+ATT001_TARGET_SCHEMA = "7863368efb2c844ff4d15ec9caf0a30176bad6cecdc684685f5bc51355da0e0b"
+ATT001_ARTIFACT = "ATT-001-TEST-BUILD-MIGRATION.zip"
 OLD_SCHEMA_HASH = "7b68fdff282d6cf3fb1789614eb5216d487f635e37287c4bebc1187d9780fbc2"
 STAMP = (1980, 1, 1, 0, 0, 0)
 MODE = stat.S_IFREG | 0o644
@@ -283,20 +291,74 @@ def check_dependencies(files: dict[str, bytes]) -> None:
                 raise ReleaseError(f"Missing PHP dependency {dependency!r} referenced by {path!r}")
 
 
-def app_version(source: Source, expected: str) -> str:
+def app_version(source: Source, expected: str | None) -> str:
     versions = re.findall(rb"(?m)^\s*const APP_VERSION\s*=\s*['\"]([0-9.]+)['\"]\s*;", source.read("includes/version.php"))
-    if versions != [expected.encode()]:
+    if len(versions) != 1 or (expected is not None and versions[0] != expected.encode()):
         raise ReleaseError("Source APP_VERSION does not match the explicitly expected version")
-    return expected
+    return versions[0].decode("ascii")
+
+
+def attendance_migration(source: Source) -> tuple[dict, bytes]:
+    sql = payload_file(source, ATT001_SQL)
+    manifest = payload_file(source, ATT001_MANIFEST)
+    plan = json.loads(manifest)
+    states = plan.get("schema_sha256", [])
+    if (sha(sql) != ATT001_SQL_HASH or plan.get("sql_sha256") != ATT001_SQL_HASH
+        or plan.get("label") != LABEL or plan.get("update_base") != OLD_BASE
+        or len(states) != 9 or len(set(states)) != 9
+        or not all(re.fullmatch(r"[a-f0-9]{64}", state) for state in states)):
+        raise ReleaseError("Unrecognized ATT-001 migration approval")
+    files = {
+        "upgrade_att001.sql": sql,
+        "att001-schema.json": manifest,
+        "att001_migrate.php": payload_file(source, ATT001_RUNNER),
+        "att001_admission.php": payload_file(source, "tools/att001_admission.php"),
+        **{Path(path).name: payload_file(source,path) for path in (
+            "includes/att001_schema.php","includes/recovery_maintenance.php","includes/export_temp_files.php",
+            "includes/data_transfer.php","includes/csv_export.php",
+        )},
+        "runtime-sha256.json": json_bytes({path: sha(data) for path,data in runtime(source).items()}),
+        "ATTENDANCE_HISTORY_ADMIN_FA.md": payload_file(source, ATT001_GUIDE),
+        "TEST-BUILD.txt": (LABEL + "\n").encode(),
+    }
+    is_commit = git("cat-file", "-t", source.tree).strip() == b"commit"
+    source_tree = git("rev-parse", f"{source.tree}^{{tree}}").decode().strip()
+    identity = {
+        "label": LABEL, "format_version": FORMAT, "package_type": "MIGRATION",
+        "application_version": app_version(source, None),
+        "source_kind": "git-commit" if is_commit else "candidate-tree",
+        "source_commit": source.tree if is_commit else None, "source_tree": source_tree,
+        "update_base_commit": OLD_BASE, "sql_sha256": sha(sql),
+        "source_schema_sha256": states[0], "target_schema_sha256": states[-1],
+    }
+    files["RELEASE-METADATA.json"] = json_bytes(identity)
+    files["PACKAGE-MANIFEST.json"] = json_bytes({
+        "format_version": FORMAT, "label": LABEL,
+        "files": {path: {"sha256": sha(data), "size_bytes": len(data)} for path, data in files.items()},
+    })
+    data = zip_bytes(files)
+    verify_archive(data, files)
+    return {
+        "artifact": ATT001_ARTIFACT, "archive_sha256": sha(data),
+        "source_commit": identity["source_commit"], "source_tree": source_tree,
+        "sql_sha256": sha(sql), "metadata_sha256": sha(manifest),
+        "source_schema_sha256": states[0], "target_schema_sha256": states[-1],
+        "update_base_commit": OLD_BASE, "required_before_runtime_activation": True,
+    }, data
 
 
 def migration_policy(source: Source, base: Source, base_commit: str) -> str:
     def migrations(item):
         return {p: entry for p, entry in item.entries.items() if p.startswith("database/") and p.endswith(".sql") and p != SCHEMA}
-    if migrations(source) != migrations(base):
+    current, previous = migrations(source), migrations(base)
+    new_hash, old_hash = sha(source.read(SCHEMA)), sha(base.read(SCHEMA))
+    if (base_commit == OLD_BASE and old_hash == OLD_SCHEMA_HASH and new_hash == ATT001_TARGET_SCHEMA
+        and ATT001_SQL in current and {p: e for p, e in current.items() if p != ATT001_SQL} == previous):
+        attendance_migration(source)
+        return "att001-separate-required-migration"
+    if current != previous:
         raise ReleaseError("Changed migration inventory requires explicit owner review")
     # Keep every accepted upgrade file outside the UPDATE, even for the verified historical source.
-    new_hash, old_hash = sha(source.read(SCHEMA)), sha(base.read(SCHEMA))
     if new_hash == old_hash:
         return "unchanged-schema"
     if base_commit == OLD_BASE and old_hash == OLD_SCHEMA_HASH and new_hash == SCHEMA_HASH:
@@ -360,6 +422,9 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
         current[FINANCE_GUIDE] = payload_file(source, FINANCE_GUIDE)
         check_guide_links(current, FINANCE_GUIDE)
 
+    if ATT001_SQL in source.entries:
+        current.update({path: payload_file(source,path) for path in (ATT001_GUIDE, ATT001_TEACHER_GUIDE)})
+
     if "includes/recovery_maintenance.php" in source.entries or RECOVERY_GUIDES & source.entries.keys():
         guide = "docs/INSTALL_FA.md" if args.type == "full" else UPGRADE_GUIDE
         current.update({path: payload_file(source, path) for path in sorted(RECOVERY_GUIDES | {guide})})
@@ -378,6 +443,11 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
         "excluded_operational_paths": ["config/config.php", "uploads/", "logs/", "backups/"],
         "template_policy": "column-headers-only", "file_mode": "0644",
     }
+    if ATT001_SQL in source.entries:
+        if sha(source.read(SCHEMA)) != ATT001_TARGET_SCHEMA:
+            raise ReleaseError("Unrecognized ATT-001 target schema")
+        if args.type == "update":
+            metadata["required_migration"], _ = attendance_migration(source)
     current["RELEASE-METADATA.json"] = json_bytes(metadata)
     current["TEST-BUILD.txt"] = (
         f"{LABEL}\n\nPackage type: {args.type.upper()}\n"
@@ -493,6 +563,11 @@ def main() -> int:
                 "RELEASE-METADATA.json": files["RELEASE-METADATA.json"],
                 "VALIDATION.json": json_bytes(dict(result, archive_name=name)),
             }
+            if "required_migration" in metadata:
+                migration, artifact = attendance_migration(Source(args.candidate_tree or args.source))
+                outputs[ATT001_ARTIFACT] = artifact
+                outputs[ATT001_ARTIFACT + ".sha256"] = f"{migration['archive_sha256']}  {ATT001_ARTIFACT}\n".encode()
+                result["migration_archive"] = str(target / ATT001_ARTIFACT)
             for path, content in outputs.items():
                 with (target / path).open("xb") as handle:
                     handle.write(content)

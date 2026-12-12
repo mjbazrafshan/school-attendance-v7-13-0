@@ -277,7 +277,7 @@
     });
     wrapper.addEventListener('keydown', event => { if (event.key === 'Escape') close(); });
     document.addEventListener('click', event => {
-      if (!wrapper.contains(event.target)) close();
+      if (!event.composedPath().includes(wrapper)) close();
     });
     window.addEventListener('resize', close);
     window.addEventListener('scroll', () => { if (!panel.hidden) close(); }, true);

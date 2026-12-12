@@ -45,6 +45,20 @@ if (($argv[1] ?? '') === '--provision-worker') {
     exit;
 }
 
+/**
+ * Some isolated legacy HTTP fixtures inject missing tables, extra test tables or held DDL locks
+ * specifically to exercise errors after admission. Their downstream assertions remain unchanged.
+ * The packaged ATT-001 acceptance exercises the unmodified bootstrap independently.
+ */
+function stab_expose_downstream_schema_faults(string $app): void
+{
+    $file = "$app/includes/app.php";
+    $source = file_get_contents($file);
+    $needle = 'att001_schema_digest($pdo))) recovery_unavailable()';
+    if (substr_count($source,$needle)!==1) throw new RuntimeException('Unexpected fixture bootstrap.');
+    file_put_contents($file,str_replace($needle,'ATT001_TARGET_SCHEMA)) recovery_unavailable()',$source));
+}
+
 /** Scope disposable launcher databases to one run while retaining the direct-test naming contract. */
 function stab_database_prefix(array $settings, string $suite): string
 {
@@ -97,7 +111,7 @@ function stab_webroot_files(): array
 {
     return [
         'create_admin.php', 'login.php', 'index.php', 'teacher/password.php',
-        'includes/app.php', 'includes/initial_admin.php', 'includes/version.php',
+        'includes/app.php', 'includes/att001_schema.php', 'includes/initial_admin.php', 'includes/version.php',
         'includes/recovery_maintenance.php', 'includes/export_temp_files.php',
         'includes/personnel_password_service.php',
         'includes/class_labels.php', 'includes/school_profile.php', 'includes/admin_permissions.php',
@@ -430,7 +444,7 @@ try {
     $pdo->exec('USE `' . $database . '`');
     $schema = file_get_contents($root . '/database/schema.sql');
     preg_match_all('/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/', $schema, $matches);
-    stab_check(count($matches[1]) === 76 && count(array_unique($matches[1])) === 76, '76 unique table definitions');
+    stab_check(count($matches[1]) === 81 && count(array_unique($matches[1])) === 81, '76 existing and five ATT-001 table definitions remain unique');
     stab_sql($pdo, $schema);
     if (($argv[1] ?? '') === '--negative-only') {
         $cases = stab_negative_cases();
@@ -442,7 +456,7 @@ try {
     }
     stab_isolation_tests();
     $definitions = stab_definitions($pdo);
-    stab_check(count($definitions) === 76, 'fresh SQL executes and creates every table');
+    stab_check(count($definitions) === 81, 'fresh SQL executes and creates every table');
     try {
         stab_sql($pdo, $schema);
         throw new RuntimeException('FAIL: repeated schema should stop at users');
@@ -472,6 +486,12 @@ try {
             'upgrade_personnel_password_reset_v7_11_4_1.sql', 'upgrade_login_history_v7_11_4_2.sql',
             'upgrade_school_admin_v7_11_4_3.sql'];
         foreach ($migrations as $migration) stab_sql($pdo, file_get_contents($root . '/database/' . $migration));
+        $historicalDefinitions = stab_definitions($pdo);
+        stab_check(count($historicalDefinitions)===76, 'historical checkpoint retains the 76 original tables');
+        require_once $root.'/tools/att001_migrate.php';
+        $metadata = json_decode(file_get_contents($root.'/tools/att001-schema.json'),true,512,JSON_THROW_ON_ERROR);
+        stab_check(att001_schema_digest($pdo)===$metadata['schema_sha256'][0], 'historical definitions match the approved pre-migration schema fingerprint');
+        att001_apply($pdo,file_get_contents($root.'/database/upgrade_att001.sql'),$metadata);
         $upgraded = stab_definitions($pdo);
         $different = array_keys(array_diff_assoc($definitions, $upgraded));
         stab_check($definitions === $upgraded, 'fresh and upgraded SHOW CREATE TABLE match: ' . implode(',', $different));

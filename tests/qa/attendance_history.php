@@ -1,0 +1,256 @@
+<?php
+declare(strict_types=1);
+
+define('SEC001_HELPERS_ONLY',true);
+require __DIR__.'/../sec001_personnel.php';
+require __DIR__.'/../../tools/att001_migrate.php';
+require __DIR__.'/../../includes/data_transfer.php';
+require __DIR__.'/../../includes/attendance_history.php';
+
+function att_test_schema(PDO $pdo, string $root): void
+{
+    $schema = file_get_contents($root.'/database/schema.sql');
+    [$baseline] = explode("\n-- ATT-001: confirmed historical attendance.\n",$schema,2);
+    stab_sql($pdo,$baseline);
+    $sql = file_get_contents($root.'/database/upgrade_att001.sql');
+    $meta = json_decode(file_get_contents($root.'/tools/att001-schema.json'),true,512,JSON_THROW_ON_ERROR);
+    $old = transfer_snapshot($pdo);
+    $pdo->exec('ALTER TABLE academic_years ADD COLUMN unrelated_probe INT NULL');
+    stab_reject(fn()=>att001_apply($pdo,$sql,$meta),'unrecognized partial migration is rejected');
+    $pdo->exec('ALTER TABLE academic_years DROP COLUMN unrelated_probe');
+    $steps = att001_migration_steps($sql);
+    $pdo->exec($steps[0]);
+    $pdo->exec($steps[1]);
+    stab_check(att001_schema_digest($pdo)===$meta['schema_sha256'][2],'interrupted migration ends at an exact recognized prefix');
+    stab_check(att001_apply($pdo,$sql,$meta)===6 && att001_apply($pdo,$sql,$meta)===0,'migration resumes and verified replay is idempotent');
+    stab_reject(fn()=>transfer_validate_snapshot($pdo,$old),'previous schema backup is rejected by new schema');
+    $new = transfer_snapshot($pdo);
+    transfer_validate_snapshot($pdo,$new);
+    stab_check(count($new['tables'])===81,'new backup verifies all 81 tables');
+}
+
+function att_test_concurrency(PDO $pdo, string $db, string $temp, string $root): void
+{
+    $child = "$temp/concurrent.php";
+    file_put_contents($child, <<<'CHILD'
+<?php
+require $argv[1].'/includes/attendance_history.php';
+$config = require $argv[2];
+$pdo=new PDO('mysql:host=127.0.0.1;port='.$config['port'].';dbname='.$argv[3].';charset=utf8mb4',
+    $config['user'],$config['password'],[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+echo "waiting\n";
+$pdo->beginTransaction();
+attendance_lock_class($pdo,2,1);
+$id=attendance_bind_bell($pdo,['assignment_id'=>2,'class_id'=>2,'shift'=>'morning','period_no'=>2],$argv[4],4);
+$pdo->commit();
+echo $id."\n";
+CHILD);
+    $date=date('Y-m-d');
+    $pdo->beginTransaction();
+    attendance_lock_class($pdo,2,1);
+    $id=attendance_bind_bell($pdo,['assignment_id'=>2,'class_id'=>2,'shift'=>'morning','period_no'=>2],$date,4);
+    $process=proc_open([PHP_BINARY,$child,$root,getenv('STAB001_TEST_CONFIG'),$db,$date],[
+        0=>['file','/dev/null','r'],1=>['pipe','w'],2=>['file',"$temp/concurrency.log",'a']],$pipes);
+    if (!is_resource($process)) throw new RuntimeException('Cannot start the synthetic concurrent writer');
+    try {
+        stream_set_timeout($pipes[1],5);
+        $ready=fgets($pipes[1]);
+        $read=[$pipes[1]];$write=$except=[];
+        $blocked=stream_select($read,$write,$except,0,180000)===0;
+        $pdo->commit();
+        $second=fgets($pipes[1]);
+        stab_check(trim((string)$ready)==='waiting' && $blocked && (int)$second===$id,
+            'concurrent writers wait and resolve to one physical session identifier');
+    } finally {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        fclose($pipes[1]);proc_terminate($process);proc_close($process);
+    }
+}
+
+function att_test_request(string $address,PDO $pdo): void
+{
+    $admin = new SecHttp($address);
+    $teacher = new SecHttp($address);
+    $former = new SecHttp($address);
+    $outside = new SecHttp($address);
+    foreach ([[$admin,'hist_admin'],[$teacher,'hist_teacher'],[$former,'hist_former'],[$outside,'hist_outside']] as [$who,$name]) {
+        stab_check($who->login($name,'OldSynthetic42!'),'authenticated disposable role '.$name);
+    }
+    $today = new DateTimeImmutable('today');
+    $date = $today->modify('-7 days');
+    if ($date->format('w')==='5') $date=$date->modify('-1 day');
+    $lesson = $date->format('Y-m-d');
+    $weekday = ((int)$date->format('w')+1)%7;
+    // A year beginning ten days before the lesson also works when the suite runs near Mehr.
+    $start = $date->modify('-9 days')->format('Y-m-d');
+    $after = $date->modify('+3 days')->format('Y-m-d');
+    $until = $date->modify('+4 days')->format('Y-m-d');
+    $pdo->prepare("INSERT INTO teaching_schedule (id,assignment_id,weekday,shift,period_no) VALUES(20,1,?,'morning',2)")
+        ->execute([min(5,((int)$today->format('w')+1)%7)]);
+    $pdo->exec('UPDATE subjects SET weekly_hours=2.5 WHERE id=1');
+    $dashboard = $teacher->request('/teacher/index.php');
+    stab_check($dashboard[0]===200 && str_contains($dashboard[1],'Hist Subject')
+        && str_contains($dashboard[1],'۲.۵ ساعت هفتگی') && str_contains($dashboard[1],'</html>')
+        && str_contains(html_entity_decode($dashboard[1]),'/teacher/attendance.php?assignment_id=1&schedule_id=20')
+        && $teacher->request('/teacher/attendance.php?assignment_id=1&schedule_id=20')[0]===200,
+        'default week renders the entire active teaching dashboard, Persian hours and usable attendance link');
+    $yearRoute='/admin/academic_years.php';
+    $confirmation='/admin/attendance_history.php';
+    stab_check($outside->request($confirmation)[0]===403,'approval is reserved for the real administrator');
+    $yearForm = ['_csrf'=>$admin->csrf($yearRoute),'action'=>'confirm_start','id'=>1,'starts_on'=>$start];
+    stab_check($admin->request($yearRoute,$yearForm)[0]===302 && $pdo->query('SELECT starts_on FROM academic_years WHERE id=1')->fetchColumn()===$start,
+        'authoritative start date is explicitly saved');
+    $admin->request($yearRoute,array_replace($yearForm,['starts_on'=>$lesson]));
+    stab_check($pdo->query('SELECT starts_on FROM academic_years WHERE id=1')->fetchColumn()===$start,'confirmation can neither silently change nor backfill the year');
+    $plan = ['1'=>"1|$weekday|morning|1|3\n1|$weekday|afternoon|2|3", '2'=>"2|$weekday|morning|2|"];
+    $roster = ['1'=>"1|$start|$until|historic\n2|$start|$after|transfer later\n3|$after|$until|late enrolment",
+        '2'=>"4|$start|$until|historical"];
+    $membership = $pdo->prepare("INSERT INTO student_class_history(student_id,class_id,valid_from,valid_until,source,changed_by)
+        VALUES(?,?,?,?,'manual',1)");
+    foreach ([[2,1,$start,$after],[2,2,$after,null],[3,1,$after,null]] as $interval) $membership->execute($interval);
+    $preview=$confirmation.'?'.http_build_query(['classes'=>[1,2],'from'=>$start,'last'=>$after]);
+    [$status,$body]=$admin->request($preview);
+    stab_check($status===200 && str_contains($body,'plan[1]') && str_contains($body,'members[2]'),'range preview supports multiple classes');
+    $form=['_csrf'=>$admin->csrf($preview),'year'=>1,'classes'=>[1,2],'from'=>$start,'last'=>$after,
+        'reviewed'=>'yes','kind'=>'both','evidence'=>'Synthetic school register','reason'=>'Reviewed timetable',
+        'plan'=>$plan,'members'=>$roster];
+    $conflicted=$form;
+    $conflicted['members'][1].="\n4|$start|$until|contradictory";
+    $admin->request($confirmation,$conflicted);
+    stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_timetable_ranges')->fetchColumn()===0
+        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_intervals')->fetchColumn()===0,
+        'cross-class roster conflict rolls back the entire bulk confirmation');
+    stab_check($admin->request($confirmation,$form)[0]===302
+        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_timetable_ranges')->fetchColumn()===2,
+        'bulk approval records both class ranges');
+    $admin->request($confirmation,$form);
+    stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_ranges')->fetchColumn()===2,
+        'overlapping confirmation leaves timetable and roster unchanged');
+    $slots=$pdo->query('SELECT id FROM attendance_timetable_slots WHERE assignment_id=1 ORDER BY period_no')->fetchAll(PDO::FETCH_COLUMN);
+    $route='/teacher/attendance.php?confirmed_slot='.$slots[0].'&date='.$lesson;
+    [$code,$week]=$former->request('/teacher/index.php?date='.$lesson);
+    stab_check($code===200 && str_contains($week,'هفتهٔ قبل') && str_contains($week,'هفتهٔ آغاز سال') && str_contains(html_entity_decode($week),$route),
+        'historical co-teacher sees week navigation and original slot after reassignment');
+    stab_check($outside->request($route)[0]===404 && $teacher->request($route)[0]===200 && $former->request($route)[0]===200,
+        'historic teacher and co-teacher permitted and unrelated teacher refused');
+    $before=$date->modify('-15 days')->format('Y-m-d');
+    $future=$today->modify('+7 days')->format('Y-m-d');
+    stab_check($teacher->request('/teacher/attendance.php?confirmed_slot='.$slots[0].'&date='.$future)[0]===422
+        && $teacher->request('/teacher/attendance.php?confirmed_slot='.$slots[0].'&date='.$before)[0]===404,
+        'future date and date before start are rejected');
+    $body=$teacher->request($route)[1];
+    stab_check($teacher->request('/teacher/index.php?date='.rawurlencode('۱۴۰۵/۰۷/۰۱'))[0]===200,
+        'teacher navigation accepts Persian digits and the first day of Mehr');
+    stab_check(str_contains($body,'statuses[1]') && str_contains($body,'statuses[2]') && !str_contains($body,'statuses[3]'),
+        'former student remains in the historical roster and late enrolment is excluded');
+    $entry=['_csrf'=>$teacher->csrf($route),'_attendance_date'=>$lesson,'_session_revision'=>'0','statuses'=>[1=>'present',2=>'late']];
+    stab_check($teacher->request($route,$entry)[0]===302,'historical submission returns to its form');
+    $saved=$pdo->query('SELECT s.id,s.session_date,DATE(a.marked_at) actual_day,COUNT(*) n FROM attendance_sessions s
+        JOIN attendance_records a ON a.session_id=s.id GROUP BY s.id,s.session_date,DATE(a.marked_at)')->fetch();
+    stab_check($saved && $saved['session_date']===$lesson && $saved['actual_day']!==$lesson && (int)$saved['n']===2,
+        'single historical session stores both statuses with actual entry timestamp');
+    $entry['_session_revision']='1';
+    $entry['statuses'][2]='absent';
+    $teacher->request($route,$entry);
+    $entry['statuses'][2]='late';
+    $teacher->request($route,$entry);
+    stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_sessions')->fetchColumn()===1
+        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_change_log')->fetchColumn()===3
+        && $pdo->query('SELECT status FROM attendance_records WHERE student_id=2')->fetchColumn()==='absent',
+        'correction preserves identity and stale revision does not overwrite the record');
+    // A previous live-timetable write can acquire its confirmed identity on the same row.
+    $pdo->prepare("INSERT INTO teaching_schedule(id,assignment_id,weekday,shift,period_no) VALUES(23,1,?,'morning',3)")
+        ->execute([$weekday]);
+    $pdo->prepare("INSERT INTO attendance_sessions(assignment_id,session_date,session_no,schedule_id,created_by)
+        VALUES(1,?,3,23,2)")->execute([$lesson]);
+    $liveId=(int)$pdo->lastInsertId();
+    $pdo->prepare("INSERT INTO attendance_timetable_slots(range_id,assignment_id,source_schedule_id,subject_id,subject_label,teacher_id,weekday,shift,period_no)
+        SELECT range_id,1,23,1,'Hist Subject',2,?,'morning',3 FROM attendance_timetable_slots WHERE id=?")
+        ->execute([$weekday,$slots[0]]);
+    $bridged=(int)$pdo->lastInsertId();
+    $bridgeRoute='/teacher/attendance.php?confirmed_slot='.$bridged.'&date='.$lesson;
+    $bridgeEntry=['_csrf'=>$teacher->csrf($bridgeRoute),'_attendance_date'=>$lesson,'_session_revision'=>'0','statuses'=>[1=>'present',2=>'present']];
+    $pdo->exec("CREATE TRIGGER att001_test_rollback BEFORE INSERT ON attendance_change_log FOR EACH ROW
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic rollback'");
+    $teacher->request($bridgeRoute,$bridgeEntry);
+    stab_check(!$pdo->query("SELECT confirmed_slot_id FROM attendance_sessions WHERE id=$liveId")->fetchColumn()
+        && (int)$pdo->query("SELECT COUNT(*) FROM attendance_records WHERE session_id=$liveId")->fetchColumn()===0,
+        'failed historical write rolls back bridged identity, revision and statuses');
+    $pdo->exec('DROP TRIGGER att001_test_rollback');
+    $teacher->request($bridgeRoute,$bridgeEntry);
+    stab_check((int)$pdo->query("SELECT id FROM attendance_sessions WHERE confirmed_slot_id=$bridged")->fetchColumn()===$liveId
+        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_sessions')->fetchColumn()===2,
+        'historical path reuses and keys a matching older live-timetable session');
+    $cancel=['_csrf'=>$admin->csrf($confirmation),'action'=>'cancel','slot'=>$slots[1],'lesson_date'=>$lesson,
+        'evidence'=>'Synthetic holiday register','reason'=>'School closure'];
+    stab_check($admin->request($confirmation,$cancel)[0]===302,'administrator records documented cancelled lesson');
+    $cancelled='/teacher/attendance.php?confirmed_slot='.$slots[1].'&date='.$lesson;
+    stab_check(!str_contains($teacher->request($cancelled)[1],'id="attendance-form"'),'cancelled lesson has no editable form');
+    $report=$admin->request('/admin/reports.php?class_id=1&date_from='.$lesson.'&date_to='.$lesson)[1];
+    stab_check(str_contains($report,'data-attendance-state="cancelled"') && str_contains($report,'Hist Subject')
+        && str_contains($report,'data-attendance-count="total">2<'),'historical report shows cancellation and exact marked population');
+    [$code,$csv]=$admin->request('/admin/export_report.php?view=daily&class_id=1&date_from='.$lesson.'&date_to='.$lesson);
+    stab_check($code===200 && str_contains($csv,'Hist Subject') && substr_count(trim($csv),"\n")===4,
+        'historical CSV contains the same four marked rows');
+    stab_check((int)$pdo->query('SELECT COUNT(*) FROM finance_student_charges')->fetchColumn()===0,'historical attendance creates no finance charges');
+}
+
+$config = getenv('STAB001_TEST_CONFIG');
+if (!$config || !is_file($config)) throw new RuntimeException('Run with disposable QA.');
+$settings = require $config;
+if (($settings['disposable'] ?? false)!==true || ($settings['host'] ?? null)!=='127.0.0.1') throw new RuntimeException('Disposable loopback environment required.');
+date_default_timezone_set('Asia/Tehran');
+
+$pdo = new PDO('mysql:host=127.0.0.1;port='.$settings['port'].';charset=utf8mb4',$settings['user'],$settings['password'],
+    [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
+$pdo->exec("SET time_zone='+03:30'");
+$root = dirname(__DIR__,2);
+$db = stab_database_prefix($settings,'att_history').bin2hex(random_bytes(6));
+$temp = sys_get_temp_dir().'/att_history_'.bin2hex(random_bytes(6));
+mkdir($temp,0700);
+$server = null;
+try {
+    $pdo->exec("CREATE DATABASE `$db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+    $pdo->exec("USE `$db`");
+    att_test_schema($pdo,$root);
+    foreach (['hist_admin'=>'admin','hist_teacher'=>'teacher','hist_former'=>'teacher','hist_outside'=>'teacher'] as $name=>$role) {
+        sec_user($pdo,$name,$role);
+    }
+    $pdo->exec("INSERT INTO academic_years(id,name,is_current) VALUES(1,'Hist Year',1);
+        INSERT INTO majors(id,title) VALUES(1,'Hist Major');
+        INSERT INTO school_classes(id,academic_year_id,grade_id,major_id,name,code) VALUES
+            (1,1,1,1,'Hist Group','HG1'),(2,1,1,1,'Second Group','HG2');
+        INSERT INTO subjects(id,title) VALUES(1,'Hist Subject'),(2,'Second Subject');
+        INSERT INTO teaching_assignments(id,class_id,subject_id,teacher_user_id,co_teacher_user_id) VALUES(1,1,1,2,NULL),(2,2,2,4,NULL);
+        INSERT INTO students(id,student_code,first_name,last_name,class_id,active) VALUES
+            (1,'0101','Present','Student',1,1),(2,'0102','Former','Student',2,0),(3,'0103','Late','Student',1,1),
+            (4,'0104','Other','Student',2,1)");
+    sec_copy_webroot($root,"$temp/app");
+    foreach (['admin/academic_years.php','admin/attendance_history.php','admin/reports.php','admin/export_report.php',
+        'admin/report_lib.php','teacher/index.php','teacher/attendance.php','includes/attendance_confirmation.php'] as $name) {
+        $path = "$temp/app/$name";
+        if (!is_dir(dirname($path))) mkdir(dirname($path),0700,true);
+        if (!copy(stab_authorized_source($root,$name),$path)) throw new RuntimeException('Cannot copy the verified web fixture.');
+    }
+    stab_webroot_config($settings,$temp,$db,'');
+    $socket = stream_socket_server('tcp://127.0.0.1:0');
+    if (!$socket) throw new RuntimeException('No test port available.');
+    $address = stream_socket_get_name($socket,false);
+    fclose($socket);
+    $router = "$temp/router.php";
+    file_put_contents($router,'<?php $_SERVER["HTTPS"]="on"; return false;');
+    $server=proc_open([PHP_BINARY,'-d',"session.save_path=$temp/sessions",'-S',$address,'-t',"$temp/app",$router],
+        [0=>['file','/dev/null','r'],1=>['file',"$temp/server.log",'a'],2=>['file',"$temp/server.log",'a']],$pipes);
+    if (!is_resource($server)) throw new RuntimeException('Cannot run test server.');
+    for ($i=0;$i<80;$i++) {
+        $probe=@stream_socket_client("tcp://$address",$code,$error,0.1);
+        if ($probe) { fclose($probe); break; }
+        usleep(30000);
+    }
+    att_test_request($address,$pdo);
+    att_test_concurrency($pdo,$db,$temp,$root);
+} finally {
+    if (is_resource($server)) { proc_terminate($server); proc_close($server); }
+    $pdo->exec("DROP DATABASE IF EXISTS `$db`");
+    stab_remove_tree($temp);
+}

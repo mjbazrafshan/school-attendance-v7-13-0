@@ -9,7 +9,8 @@
  */
 
 require __DIR__ . '/../includes/app.php';
-require __DIR__ . '/../includes/schedule_helpers.php';
+require __DIR__ . '/../includes/attendance_history.php';
+require_once __DIR__ . '/../admin/workload_helpers.php';
 $user = require_teacher();
 $todayWeekday = current_school_weekday_index();
 $onlyScheduledDay = attendance_restrict_to_scheduled_day($pdo);
@@ -47,6 +48,44 @@ foreach ($scheduleRows as $slot) {
 }
 $days = school_week_days();
 $shifts = school_shifts();
+$now = new DateTimeImmutable('today');
+$today = $now->format('Y-m-d');
+$selectedDate = isset($_GET['date']) ? attendance_history_date($_GET['date']) : $today;
+if ($selectedDate === null) {
+    http_response_code(422);
+    exit('تاریخ انتخابی معتبر نیست.');
+}
+$selected = new DateTimeImmutable($selectedDate);
+$week = $selected->modify('-'.attendance_history_day($selectedDate).' days');
+$thisWeek = $now->modify('-'.attendance_history_day($today).' days');
+$year = attendance_history_year($pdo);
+$historicalWeek = [];
+if ($year && $year['starts_on'] && $week <= $now) {
+    $q = $pdo->prepare('SELECT z.id confirmed_id,z.assignment_id,z.weekday,z.shift,z.period_no,z.subject_label,
+        r.class_id,r.class_label,r.valid_from,r.valid_until
+        FROM attendance_timetable_slots z JOIN attendance_timetable_ranges r ON r.id=z.range_id
+        WHERE r.academic_year_id=? AND r.valid_from<? AND r.valid_until>? AND (z.teacher_id=? OR z.co_teacher_id=?)
+        ORDER BY z.weekday,z.shift,z.period_no,r.class_label');
+    $q->execute([$year['id'],$week->modify('+7 days')->format('Y-m-d'),$week->format('Y-m-d'),$user['id'],$user['id']]);
+    foreach ($q as $slot) {
+        $day = $week->modify('+'.(int)$slot['weekday'].' days')->format('Y-m-d');
+        if ($day >= $today || $day < $slot['valid_from'] || $day >= $slot['valid_until']) continue;
+        $context = attendance_history_known_slot($pdo,(int)$slot['confirmed_id'],(int)$user['id'],$day);
+        if (!$context) continue;
+        $state = 'نیازمند بررسی';
+        if ($context['cancelled']) {
+            $state = 'لغوشده';
+        } elseif (attendance_history_roster($pdo,(int)$slot['class_id'],$day)) {
+            try {
+                $state = attendance_bell_session($pdo,$context,$day) ? 'ثبت‌شده' : 'ثبت‌نشده';
+            } catch (AttendanceHistoryError) {
+                $state = 'نیازمند بررسی';
+            }
+        }
+        $historicalWeek[$day][] = $slot + ['state'=>$state,'cancelled'=>(bool)$context['cancelled']];
+    }
+}
+
 require __DIR__ . '/../includes/header.php';
 ?>
 <?php
@@ -59,6 +98,29 @@ foreach(admin_permission_catalog() as $permissionKey=>$permission){
 }
 ?>
 <?php if($delegatedEntry): ?><div class="actions delegated-quick-entry"><a class="btn secondary" href="<?=e(url($delegatedEntry['url']))?>">ورود به امور اجرایی مدرسه</a><span class="help-text">دسترسی‌های واگذارشده شما از طریق منوی این بخش در دسترس است.</span></div><?php endif; ?>
+<section class="card">
+<h2>هفتهٔ <?=e(jalali_date_display($week->format('Y-m-d')))?> تا <?=e(jalali_date_display($week->modify('+6 days')->format('Y-m-d')))?></h2>
+<nav class="actions" aria-label="پیمایش هفته">
+<a class="btn secondary" href="<?=e(url('teacher/index.php?date='.$week->modify('-7 days')->format('Y-m-d')))?>">هفتهٔ قبل</a>
+<a class="btn secondary" href="<?=e(url('teacher/index.php?date='.$week->modify('+7 days')->format('Y-m-d')))?>">هفتهٔ بعد</a>
+<a class="btn secondary" href="<?=e(url('teacher/index.php'))?>">هفتهٔ جاری</a>
+<?php if (!empty($year['starts_on'])): ?><a class="btn secondary" href="<?=e(url('teacher/index.php?date='.$year['starts_on']))?>">هفتهٔ آغاز سال</a><?php endif; ?>
+</nav>
+<form method="get" class="filters"><label>انتخاب تاریخ شمسی <input class="jalali-date" name="date" value="<?=e(jalali_date_display($selectedDate))?>" required></label><button class="btn" type="submit">نمایش هفته</button></form>
+<?php if ($historicalWeek): ?>
+<div class="table-wrap"><table><thead><tr><th>روز و تاریخ</th><th>کلاس و درس</th><th>شیفت و زنگ</th><th>وضعیت</th></tr></thead><tbody>
+<?php foreach ($historicalWeek as $day=>$slots): foreach ($slots as $slot): ?>
+<tr><td><?=e(school_day_label((int)$slot['weekday']).' · '.jalali_date_display($day))?></td><td><?=e($slot['class_label'].' · '.$slot['subject_label'])?></td>
+<td><?=e(school_shift_label($slot['shift']).' · '.session_period_label((int)$slot['period_no']))?></td>
+<td><?php if (!$slot['cancelled']): ?><a href="<?=e(url('teacher/attendance.php?confirmed_slot='.$slot['confirmed_id'].'&date='.$day))?>"><?=e($slot['state'])?></a><?php else: ?><?=e($slot['state'])?><?php endif; ?></td></tr>
+<?php endforeach; endforeach; ?>
+</tbody></table></div>
+<?php elseif ($week < $thisWeek): ?>
+<p>برای گذشتهٔ این هفته زنگ تأییدشدهٔ قابل نمایش پیدا نشد. اگر کلاس برگزار شده است، شواهد به بررسی مدیر نیاز دارد.</p>
+<?php endif; ?>
+<?php if ($week > $thisWeek): ?><p>ثبت حضور برای آینده مجاز نیست.</p><?php endif; ?>
+</section>
+<?php if ($week == $thisWeek): ?>
 <section class="card weekly-timetable-card">
     <div class="section-heading-row"><div><h2>برنامه هفتگی من</h2><p class="help-text">این برنامه به‌صورت هفتگی و در طول سال تحصیلی کلاس‌ها تکرار می‌شود.</p></div><span class="badge"><?= persian_digits((string)count($scheduleRows)) ?> زنگ ثبت‌شده</span></div>
     <?php if ($todayWeekday > 5 && $onlyScheduledDay): ?>
@@ -71,7 +133,7 @@ foreach(admin_permission_catalog() as $permissionKey=>$permission){
             <?php foreach ($days as $dayNo => $dayName): ?>
                 <?php if (empty($timetable[$dayNo])) continue; ?>
                 <article class="weekly-day-card">
-                    <header class="weekly-day-title"><strong><?= e($dayName) ?><?= $dayNo === $todayWeekday ? ' · امروز' : '' ?></strong><span><?= persian_digits((string)(count($timetable[$dayNo]['morning'] ?? []) + count($timetable[$dayNo]['afternoon'] ?? []))) ?> زنگ</span></header>
+                    <header class="weekly-day-title"><strong><?= e($dayName.' · '.jalali_date_display($week->modify('+'.$dayNo.' days')->format('Y-m-d'))) ?><?= $dayNo === $todayWeekday ? ' · امروز' : '' ?></strong><span><?= persian_digits((string)(count($timetable[$dayNo]['morning'] ?? []) + count($timetable[$dayNo]['afternoon'] ?? []))) ?> زنگ</span></header>
                     <?php foreach ($shifts as $shiftKey => $shiftInfo): ?>
                         <div class="weekly-shift-block">
                             <div class="weekly-shift-heading"><?= e('شیفت '.$shiftInfo['label']) ?></div>
@@ -96,7 +158,7 @@ foreach(admin_permission_catalog() as $permissionKey=>$permission){
 
 <section class="card">
     <h2>درس‌های اختصاص‌یافته</h2>
-    <p class="help-text">برای مشاهده فهرست هر کلاس، زنگ آن را از برنامه هفتگی انتخاب کنید. مجوز ثبت و ویرایش طبق تنظیم مدیر بررسی می‌شود و تاریخ ثبت همواره امروز است.</p>
+    <p class="help-text">برای مشاهده فهرست هر کلاس، زنگ آن را از برنامه هفتگی انتخاب کنید. مجوز ثبت و ویرایش طبق تنظیم مدیر بررسی می‌شود و این بخش برای حضور امروز است. برای ثبت گذشته از زنگ‌های تأییدشدهٔ بالا استفاده کنید.</p>
     <div class="table-wrap teacher-assignment-table">
         <table>
             <thead><tr><th>کلاس / درس</th><th>عملیات</th></tr></thead>
@@ -118,4 +180,4 @@ foreach(admin_permission_catalog() as $permissionKey=>$permission){
         </table>
     </div>
 </section>
-<?php require __DIR__ . '/../includes/footer.php'; ?>
+<?php endif; require __DIR__ . '/../includes/footer.php'; ?>

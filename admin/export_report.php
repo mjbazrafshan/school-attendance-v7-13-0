@@ -26,11 +26,11 @@ if ($classHistory && $filters['class_id'] < 1) {
     exit('برای خروجی تاریخی، کلاس معتبر انتخاب کنید.');
 }
 [$baseSql,$params] = attendance_report_query($filters,$classHistory);
-$sql = "SELECT ses.session_date,ses.session_no,ts.shift session_shift,
+$sql = "SELECT ses.session_date,ses.session_no,COALESCE(hs.shift,ses.lesson_shift,ts.shift) session_shift,
     st.student_code,st.first_name,st.last_name,
     CASE WHEN ay.is_current=1 THEN st.national_code ELSE NULL END national_code,
-    c.name class_name,c.code class_code,
-    g.name grade_name,m.title major_title,ay.name year_name,sub.title subject_title,
+    c.name class_name,c.code class_code,hr.class_label confirmed_class_label,
+    g.name grade_name,m.title major_title,ay.name year_name,COALESCE(hs.subject_label,sub.title) subject_title,
     u.first_name teacher_first,u.last_name teacher_last,ar.status".$baseSql.
     ' ORDER BY ses.session_date DESC,c.id,ts.shift,ses.session_no,ses.id,st.last_name,st.first_name,st.id';
 
@@ -46,7 +46,7 @@ try {
                 csv_export_text($row['session_shift']===null?'قدیمی/نامشخص':($row['session_shift']==='morning'?'صبح':'عصر')),
                 csv_export_identifier($row['student_code']), csv_export_text($row['first_name']),
                 csv_export_text($row['last_name']), csv_export_identifier($row['national_code']),
-                csv_export_text(school_class_label($row)), csv_export_identifier($row['class_code']),
+                csv_export_text($row['confirmed_class_label'] ?? school_class_label($row)), csv_export_identifier($row['class_code']),
                 csv_export_text($row['grade_name']), csv_export_text($row['major_title']),
                 csv_export_text($row['year_name']), csv_export_text($row['subject_title']),
                 csv_export_text($row['teacher_first']), csv_export_text($row['teacher_last']),

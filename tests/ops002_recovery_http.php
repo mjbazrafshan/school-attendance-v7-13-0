@@ -157,6 +157,7 @@ function ops_http_checks(PDO $db, string $name, array $config, string $work, str
 {
     $app = "$work/app";
     sec_copy_webroot(dirname(__DIR__), $app);
+    stab_expose_downstream_schema_faults($app);
     foreach (['admin/data_backup.php','includes/data_transfer.php','includes/csv_export.php',
         'student/index.php','student/grades.php','includes/discipline.php','includes/course_grades.php'] as $file) {
         if (!is_dir(dirname("$app/$file"))) mkdir(dirname("$app/$file"), 0700, true);

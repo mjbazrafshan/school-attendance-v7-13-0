@@ -7,7 +7,7 @@ require __DIR__ . '/../sec001_personnel.php';
 require __DIR__ . '/../../tools/qa/process.php';
 require __DIR__ . '/../../tools/qa/environment.php';
 
-function rel_with_server(string $app, string $work, callable $checks): void
+function rel_with_server(string $app, string $work, callable $checks, ?string $prepend = null): void
 {
     $router = $work . '/router.php';
     file_put_contents($router, '<?php if (!isset($_GET["plaintext_test"])) $_SERVER["HTTPS"]="on"; return false;');
@@ -17,7 +17,9 @@ function rel_with_server(string $app, string $work, callable $checks): void
     fclose($socket);
     $sessions = $work . '/session-' . bin2hex(random_bytes(5));
     if (!mkdir($sessions, 0700)) throw new RuntimeException('Cannot create private session directory');
-    $server = proc_open([PHP_BINARY, '-d', "session.save_path=$sessions", '-d', 'display_errors=1',
+    $startup = [PHP_BINARY, '-d', "session.save_path=$sessions", '-d', 'display_errors=1'];
+    if ($prepend !== null) array_push($startup, '-d', "auto_prepend_file=$prepend");
+    $server = proc_open([...$startup,
         '-S', $address, '-t', $app, $router], [
         0 => ['file', '/dev/null', 'r'], 1 => ['file', "$sessions/server.log", 'a'],
         2 => ['file', "$sessions/server.log", 'a'],
@@ -28,7 +30,7 @@ function rel_with_server(string $app, string $work, callable $checks): void
             $probe = @stream_socket_client("tcp://$address", $errno, $error, 0.1);
             if ($probe !== false) {
                 fclose($probe);
-                $checks(new SecHttp($address));
+                $checks(new SecHttp($address), $address);
                 return;
             }
             usleep(50000);
@@ -169,6 +171,163 @@ function rel_hashes(string $root): array
     return $hashes;
 }
 
+function rel_operator(string $work,string $action,string $app,?string $checkpoint=null): int
+{
+    $command = [PHP_BINARY,"$work/migration/att001_migrate.php",$action,$app];
+    if ($checkpoint!==null) $command[]=$checkpoint;
+    $process = proc_open($command,[0=>STDIN,1=>STDOUT,2=>STDERR],$pipes);
+    if (!is_resource($process)) throw new RuntimeException('Cannot launch packaged migration.');
+    return proc_close($process);
+}
+
+function rel_copy_update(string $from,string $to,array $hashes): void
+{
+    foreach ($hashes as $name=>$hash) {
+        $path = "$to/$name";
+        if (!is_dir(dirname($path))) mkdir(dirname($path),0700,true);
+        if (!copy("$from/$name",$path) || !chmod($path,fileperms("$from/$name") & 0777)
+            || hash_file('sha256',$path)!==$hash) throw new RuntimeException('Synthetic file install differs.');
+    }
+}
+
+function rel_reject_cutover(SecHttp $http,string $phase,array $post=[]): void
+{
+    foreach (['/login.php','/teacher/index.php','/student/index.php','/admin/finance_reports.php',
+        '/admin/export_report.php','/admin/subjects.php'] as $path) {
+        [$code,$message] = $http->request($path,$path==='/admin/subjects.php' ? $post : null);
+        stab_check($code===503 && $message==='سامانه در دوره نگهداری است یا وضعیت بازیابی به بررسی مسئول سامانه نیاز دارد.',
+            "controlled cutover rejection $phase $path");
+    }
+    [$code,$message] = $http->request('/login.php',['_csrf'=>'synthetic']);
+    stab_check($code===503 && $message==='سامانه در دوره نگهداری است یا وضعیت بازیابی به بررسی مسئول سامانه نیاز دارد.',
+        "controlled cutover rejection $phase login POST");
+}
+
+function rel_source_schema(PDO $pdo,string $work): void
+{
+    for ($i=0;$i<=8;$i++) stab_sql($pdo,file_get_contents(sprintf('%s/sql/%02d.sql',$work,$i)));
+}
+
+function rel_cutover_drain(PDO $pdo, string $installed, string $work, string $password): void
+{
+    $ready = "$work/admitted-writer";
+    $probe = "$installed/qa-drain.php";
+    $target = "$work/migration/att001_admission.php";
+    file_put_contents($probe, '<?php require __DIR__."/includes/app.php"; require_admin(); '
+        .'touch('.var_export($ready,true).'); usleep(1200000); '
+        .'$pdo->exec("INSERT INTO subjects (title,weekly_hours) VALUES (\'Committed before checkpoint\',2)"); echo "committed";');
+    try {
+        rel_with_server($installed,$work,function (SecHttp $http,string $address) use ($pdo,$installed,$work,$ready,$password): void {
+            stab_check($http->login('rel_admin',$password),'packaged compatibility entry admits original authenticated runtime');
+            $form = ['_csrf'=>$http->csrf('/admin/subjects.php'),'action'=>'save','title'=>'Rejected cutover write',
+                'grade_id'=>1,'subject_type'=>'general','weekly_hours'=>2];
+            $socket = stream_socket_client('tcp://'.$address,$errno,$message,2);
+            if ($socket===false) throw new RuntimeException('Cannot start the asynchronous admitted writer.');
+            stream_set_timeout($socket,5);
+            try {
+                fwrite($socket,"GET /qa-drain.php HTTP/1.1\r\nHost: $address\r\nCookie: {$http->cookie}\r\nConnection: close\r\n\r\n");
+                for ($i=0;$i<100 && !is_file($ready);$i++) usleep(10000);
+                stab_check(is_file($ready),'authenticated asynchronous writer took the shared lock');
+                stab_check(rel_operator($work,'begin',$installed)===0,'persistent maintenance drains the admitted writer');
+                stab_check(str_ends_with(stream_get_contents($socket),'committed')
+                    && (int)$pdo->query("SELECT COUNT(*) FROM subjects WHERE title='Committed before checkpoint'")->fetchColumn()===1,
+                    'existing admitted request committed before begin returned');
+                $marker = "$work/school-recovery-".substr(hash('sha256',$installed),0,32).'/maintenance';
+                stab_check(touch($marker,time()-36000),'synthetic marker ages beyond the old timeout');
+                $lock = new RecoveryMaintenance($installed,$work,$installed);
+                try {
+                    $lock->holdUpgrade();
+                    rel_reject_cutover($http,'held shared maintenance on original runtime',$form);
+                } finally {
+                    unset($lock);
+                }
+                stab_check((int)$pdo->query("SELECT COUNT(*) FROM subjects WHERE title='Rejected cutover write'")->fetchColumn()===0,
+                    'independent connection confirms authenticated rejected POST changed no records');
+            } finally {
+                fclose($socket);
+            }
+        },$target);
+    } finally {
+        unlink($probe);
+    }
+}
+
+function rel_rehearse_migration(PDO $pdo, string $db, string $work, array $freshDefinitions, string $password): string
+{
+    require_once "$work/migration/att001_migrate.php";
+    if (!function_exists('transfer_snapshot')) require_once "$work/full/includes/data_transfer.php";
+    $meta = json_decode(file_get_contents("$work/migration/att001-schema.json"),true,512,JSON_THROW_ON_ERROR);
+    $steps = att001_migration_steps(file_get_contents("$work/migration/upgrade_att001.sql"));
+    $installed = "$work/installed";
+    $shadow = "$work/admission-probe";
+    rel_copy_update($installed,$shadow,rel_hashes($installed));
+    rel_copy_update("$work/update",$shadow,rel_hashes("$work/update"));
+    rel_with_server($shadow,$work,fn(SecHttp $http)=>rel_reject_cutover($http,'source schema'));
+    $first = "$work/recovery-point";
+    mkdir($first,0700);
+    stab_check(rel_operator($work,'checkpoint',$installed,$first)!==0,'checkpoint rejects missing maintenance evidence');
+    rel_cutover_drain($pdo,$installed,$work,$password);
+    $businessBefore = rel_rows($pdo);
+    $subjects = $pdo->query('SELECT * FROM subjects ORDER BY id')->fetchAll();
+    $originalFiles = rel_hashes($installed);
+    stab_check(rel_operator($work,'checkpoint',$installed,$first)===0,'persistent maintenance before combined checkpoint');
+    $pdo->exec($steps[0]);
+    $pdo->exec($steps[1]);
+    stab_check(att001_schema_digest($pdo)===$meta['schema_sha256'][2],'intentional interrupted migration leaves a recognized prefix');
+    rel_with_server($shadow,$work,fn(SecHttp $http)=>rel_reject_cutover($http,'partial schema'));
+    $pdo->exec('ALTER TABLE academic_years ADD COLUMN incompatible_probe INT NULL');
+    rel_with_server($shadow,$work,fn(SecHttp $http)=>rel_reject_cutover($http,'unknown schema'));
+    stab_check(rel_operator($work,'apply',$installed,$first)!==0,'migration rejects unknown partial schema');
+    copy("$work/update/teacher/index.php","$installed/teacher/index.php");
+    stab_check(rel_hashes($installed)!==$originalFiles,'interrupted UPDATE modifies only part of the installed runtime');
+    rel_with_server($installed,$work,fn(SecHttp $http)=>rel_reject_cutover($http,'interrupted UPDATE'),
+        "$work/migration/att001_admission.php");
+    stab_check($pdo->query('SELECT * FROM subjects ORDER BY id')->fetchAll()===$subjects,'rejected writes create no records');
+    $pdo->exec("DROP DATABASE `$db`");
+    $pdo->exec("CREATE DATABASE `$db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+    $pdo->exec("USE `$db`");
+    rel_source_schema($pdo,$work);
+    rename($installed,"$work/interrupted-files");
+    mkdir($installed,0700);
+    $archive = new ZipArchive();
+    if ($archive->open("$first/files.zip")!==true || !$archive->extractTo($installed)) throw new RuntimeException('Unable to restore private checkpoint files.');
+    $archive->close();
+    chmod("$installed/config/config.php",0600);
+    stab_check(rel_operator($work,'recover',$installed,$first)===0 && rel_hashes($installed)===$originalFiles
+        && rel_rows($pdo)===$businessBefore
+        && $pdo->query('SELECT * FROM subjects ORDER BY id')->fetchAll()===$subjects,
+        'actual rollback restores original schema, files, business data and the pre-checkpoint committed write');
+
+    $second = "$work/final-checkpoint";
+    mkdir($second,0700);
+    stab_check(rel_operator($work,'begin',$installed)===0
+        && rel_operator($work,'checkpoint',$installed,$second)===0,'second checkpoint is bound to the new maintenance window');
+    stab_check(rel_operator($work,'activate',$installed,$first)!==0,'old checkpoint cannot activate a new maintenance window');
+    $pdo->exec($steps[0]);
+    $pdo->exec($steps[1]);
+    stab_check(rel_operator($work,'apply',$installed,$second)===0,'packaged CLI resumes the recognized prefix');
+    stab_check(stab_definitions($pdo)===$freshDefinitions,'migrated historical schema exactly matches packaged FULL');
+    stab_check(rel_operator($work,'activate',$installed,$second)!==0,'DDL alone cannot activate the old runtime');
+    $private = "$work/school-recovery-".substr(hash('sha256',$installed),0,32).'/maintenance';
+    stab_check(is_file($private),'maintenance marker survives the separate migration and failed activation processes');
+    $marker = file_get_contents($private);
+    file_put_contents($private,'invalid');
+    rel_with_server($installed,$work,fn(SecHttp $http)=>rel_reject_cutover($http,'invalid maintenance evidence'),
+        "$work/migration/att001_admission.php");
+    stab_check(rel_operator($work,'activate',$installed,$second)!==0,'activation rejects invalid maintenance evidence');
+    file_put_contents($private,$marker);
+    $after = rel_rows($pdo);
+    foreach ($businessBefore as $table=>$rows) {
+        stab_check(count($rows)===count($after[$table]) && $rows===array_map(
+            static fn(array $row)=>array_intersect_key($row,$rows[0] ?? []),$after[$table]),'migration preserves prior columns in '.$table);
+    }
+    $proof = json_decode(file_get_contents("$second/checkpoint.json"),true,512,JSON_THROW_ON_ERROR);
+    $snapshot = transfer_decrypt(file_get_contents("$second/database.backup"),$proof['backup_password']);
+    stab_reject(fn()=>transfer_validate_snapshot($pdo,$snapshot),'pre-migration backup is incompatible with the new schema');
+    transfer_validate_snapshot($pdo,transfer_snapshot($pdo));
+    return $second;
+}
+
 if (PHP_SAPI !== 'cli' || $argc !== 3) exit(2);
 $root = dirname(__DIR__, 2);
 $work = $argv[2];
@@ -185,6 +344,7 @@ $pdo = new PDO('mysql:host=127.0.0.1;port=' . $settings['port'] . ';charset=utf8
 ]);
 echo 'Engine ' . $pdo->query('SELECT VERSION()')->fetchColumn() . '; PHP ' . PHP_VERSION . "\n";
 
+$migrationRequired = is_dir("$work/migration");
 $created = [];
 try {
     foreach (['full', 'update'] as $phase) {
@@ -200,7 +360,7 @@ try {
             $sql = file_get_contents("$full/database/schema.sql");
             stab_sql($pdo, $sql);
             $freshDefinitions = stab_definitions($pdo);
-            stab_check(count($freshDefinitions) === 76, 'packaged schema creates 76 tables');
+            stab_check(count($freshDefinitions) === ($migrationRequired ? 81 : 76), 'packaged schema creates all expected tables');
             try {
                 stab_sql($pdo, $sql);
                 throw new RuntimeException('Repeated schema import unexpectedly succeeded');
@@ -239,7 +399,9 @@ try {
             // Provision the historical staging fixture before seeding data or applying the UPDATE.
             for ($i = 0; $i <= 8; $i++) stab_sql($pdo, file_get_contents(sprintf('%s/sql/%02d.sql', $work, $i)));
             $checks = stab_definitions($pdo); // Read-only compatibility preflight.
-            stab_check($checks === $freshDefinitions, 'read-only preflight matches packaged schema, indexes and constraints');
+            if (!$migrationRequired) {
+                stab_check($checks === $freshDefinitions, 'read-only preflight matches packaged schema, indexes and constraints');
+            }
             $installed = "$work/installed";
             rel_config($installed, $settings, $db, '');
             $date = (new DateTimeImmutable('now', new DateTimeZone('Asia/Tehran')))->format('Y-m-d');
@@ -260,6 +422,10 @@ try {
                 ops_failed_update($pdo, $installed, $work, $password);
             }
 
+            if ($migrationRequired) {
+                $activation = rel_rehearse_migration($pdo,$db,$work,$freshDefinitions,$password);
+                $checks = stab_definitions($pdo);
+            }
             $beforeRows = rel_rows($pdo);
             $beforeStudentAccounts = rel_student_accounts($pdo);
             stab_check(count($beforeStudentAccounts) === 3 &&
@@ -297,6 +463,11 @@ try {
                 'student identity, relationship, password hash, activation, generation and forced-change state survive UPDATE');
             stab_check(rel_rows($pdo) === $beforeRows && stab_definitions($pdo) === $checks,
                 'exact business records and database structure survive UPDATE with no SQL replay');
+
+            if ($migrationRequired) {
+                rel_with_server($installed,$work,fn(SecHttp $http)=>rel_reject_cutover($http,'target schema awaiting activation'));
+                stab_check(rel_operator($work,'activate',$installed,$activation)===0,'verified target runtime and schema explicitly reopen admission');
+            }
 
             rel_with_server($installed, $work, function (SecHttp $http) use ($password, $date, $withFinancePolicy): void {
                 stab_check($http->login('rel_admin', $password), 'existing administrator login survives upgrade');

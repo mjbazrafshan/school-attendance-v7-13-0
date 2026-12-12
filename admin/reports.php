@@ -33,6 +33,9 @@ $teachers = $pdo->query("SELECT u.id,u.first_name,u.last_name FROM users u WHERE
     AND EXISTS (SELECT 1 FROM teaching_assignments ta JOIN school_classes c ON c.id=ta.class_id
         JOIN academic_years ay ON ay.id=c.academic_year_id
         WHERE ay.is_current=1 AND (ta.teacher_user_id=u.id OR ta.co_teacher_user_id=u.id))
+    OR (u.role='teacher' AND EXISTS (SELECT 1 FROM attendance_timetable_slots z
+        JOIN attendance_timetable_ranges r ON r.id=z.range_id JOIN academic_years ay ON ay.id=r.academic_year_id
+        WHERE ay.is_current=1 AND (z.teacher_id=u.id OR z.co_teacher_id=u.id)))
     ORDER BY u.last_name,u.first_name,u.id")->fetchAll();
 $subjects = $pdo->query('SELECT sub.id,sub.title FROM subjects sub WHERE EXISTS (SELECT 1 FROM teaching_assignments ta
     JOIN school_classes c ON c.id=ta.class_id JOIN academic_years ay ON ay.id=c.academic_year_id
@@ -56,7 +59,7 @@ require __DIR__.'/../includes/header.php';
         <div class="form-grid">
             <div class="field"><label for="attendance-from">از تاریخ شمسی</label><input id="attendance-from" class="jalali-date" type="text" inputmode="numeric" autocomplete="off" name="date_from" value="<?=e(jalali_date_display($filters['date_from']))?>"></div>
             <div class="field"><label for="attendance-to">تا تاریخ شمسی</label><input id="attendance-to" class="jalali-date" type="text" inputmode="numeric" autocomplete="off" name="date_to" value="<?=e(jalali_date_display($filters['date_to']))?>"></div>
-            <div class="field"><label for="attendance-class">کلاس</label><select id="attendance-class" name="class_id"><option value="0">همه کلاس‌ها</option><?php foreach ($classes as $row): ?><option value="<?=(int)$row['id']?>" <?= $filters['class_id']===(int)$row['id']?'selected':'' ?>><?=e(school_class_label($row))?></option><?php endforeach; ?></select></div>
+            <div class="field"><label for="attendance-class">کلاس</label><select id="attendance-class" name="class_id"><option value="0">همه کلاس‌ها</option><?php foreach ($classes as $row): ?><option value="<?=(int)$row['id']?>" <?= $filters['class_id']===(int)$row['id']?'selected':'' ?>><?=e($row['confirmed_class_label'] ?? school_class_label($row))?></option><?php endforeach; ?></select></div>
             <div class="field"><label for="attendance-teacher">دبیر یا هم‌دبیر</label><select id="attendance-teacher" name="teacher_id"><option value="0">همه دبیران</option><?php foreach ($teachers as $row): ?><option value="<?=(int)$row['id']?>" <?= $filters['teacher_id']===(int)$row['id']?'selected':'' ?>><?=e(full_name($row))?></option><?php endforeach; ?></select></div>
             <div class="field"><label for="attendance-subject">درس</label><select id="attendance-subject" name="subject_id"><option value="0">همه درس‌ها</option><?php foreach ($subjects as $row): ?><option value="<?=(int)$row['id']?>" <?= $filters['subject_id']===(int)$row['id']?'selected':'' ?>><?=e($row['title'])?></option><?php endforeach; ?></select></div>
             <div class="field"><label for="attendance-period">شمارهٔ زنگ</label><input id="attendance-period" type="number" min="1" max="255" name="period_no" value="<?= $filters['period_no'] ?: '' ?>"></div>
@@ -66,7 +69,7 @@ require __DIR__.'/../includes/header.php';
 </section>
 <section class="card">
     <h2>جلسه‌های درس</h2>
-    <?php if ($hasHistoricalDates): ?><p class="help-text">برنامهٔ روزهای گذشته نسخهٔ تاریخ‌دار ندارد. برای گذشته فقط جلسه‌های موجود نمایش داده می‌شوند. نام دبیر بر اساس تخصیص ذخیره‌شدهٔ فعلی است.</p><?php endif; ?>
+    <?php if ($hasHistoricalDates): ?><p class="help-text">برای روزهای بدون تأیید، برنامهٔ روزهای گذشته نسخهٔ تاریخ‌دار ندارد. زنگ‌های تأییدشده و سوابق ثبت‌شده نمایش داده می‌شوند.</p><?php endif; ?>
     <p class="help-text">شمارها تعداد وضعیت‌های ثبت‌شده‌اند. برای دیدن نام دانش‌آموزان، عدد هر وضعیت را باز کنید. زنگ بدون ثبت به‌عنوان غیبت شمرده نمی‌شود.</p>
     <div class="table-wrap">
         <table>
@@ -75,7 +78,7 @@ require __DIR__.'/../includes/header.php';
             <tbody>
             <?php foreach ($visibleSessions as $row): ?>
                 <tr data-attendance-session="<?=e((string)$row['session_id'])?>" data-attendance-state="<?=e($row['state'])?>">
-                    <td><strong><?=e(jalali_date_display($row['session_date']))?></strong><small class="table-subtext"><?=e(school_class_label($row))?></small></td>
+                    <td><strong><?=e(jalali_date_display($row['session_date']))?></strong><small class="table-subtext"><?=e($row['confirmed_class_label'] ?? school_class_label($row))?></small></td>
                     <td><?=e($row['session_shift']===null?'شیفت نامعلوم':($row['session_shift']==='morning'?'صبح':'عصر'))?><small class="table-subtext"><?=e(session_period_label((int)$row['session_no']))?></small></td>
                     <td><strong><?=e($row['subject_title'])?></strong><small class="table-subtext"><?=e($row['teacher_name'])?></small>
                     <?php if ($row['co_teacher_name']): ?><small class="table-subtext">هم‌دبیر <?=e($row['co_teacher_name'])?></small><?php endif; ?></td>
@@ -109,7 +112,7 @@ require __DIR__.'/../includes/header.php';
     <?php foreach ($classTotals as $id=>$row):
         $classUrl = url('admin/class_report.php?'.http_build_query(['id'=>$id]+$query));
     ?>
-        <tr data-attendance-class="<?=$id?>"><td><a href="<?=e($classUrl)?>"><?=e(school_class_label($row))?></a></td>
+        <tr data-attendance-class="<?=$id?>"><td><a href="<?=e($classUrl)?>"><?=e($row['confirmed_class_label'] ?? school_class_label($row))?></a></td>
         <?php foreach ($statuses as $status=>$label): ?><td><?=number_format($row['counts'][$status.'_count'])?></td><?php endforeach; ?>
         <td><?=number_format($row['counts']['total_count'])?></td></tr>
     <?php endforeach; ?>

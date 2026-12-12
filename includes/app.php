@@ -71,6 +71,13 @@ try {
     exit;
 }
 
+try {
+    @require_once __DIR__.'/att001_schema.php';
+    if (!hash_equals(ATT001_TARGET_SCHEMA,att001_schema_digest($pdo))) recovery_unavailable();
+} catch (Throwable) {
+    recovery_unavailable();
+}
+
 /**
  * تابع e: کدگذاری خروجی HTML برای جلوگیری از تزریق اسکریپت.
  * ورودی‌ها: $value (مقادیر و اعتبارسنجی دقیق در ابتدای تابع بررسی می‌شود).

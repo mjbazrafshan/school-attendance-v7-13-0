@@ -1,0 +1,16 @@
+{
+    "label": "TEST BUILD — NOT APPROVED FOR PRODUCTION",
+    "update_base": "524a0140025bd92a76c64ba34651e46f20bbbdb0",
+    "sql_sha256": "e6424cc9c998721111b2b51704a5a5017ec34c7ece4f36551613eb2bc0e6ee2e",
+    "schema_sha256": [
+        "c26bed35ed079099f24d770ddcf6ddfcbf800b43754cf6760bfe89e39397a415",
+        "52617afbd1f3a16234a94a647b16a1cafc3afdfe969d2fa15f1ee80bc07eebe8",
+        "bb4777ef0854f178c960c3887cac240f8cfa85b94d39bd1194d83283bebb50a9",
+        "dd720ac8aabc510e08fe4f7ec3867e1724bf4563043bdb8f7b3eccbef3ac13a1",
+        "cbe1b9760b0079ced4043096fb716cf0988a788f997db83f72c3fc92d779cbd2",
+        "05c2054de161d8fe6397f7a452f0d57dba3774456a2e57b5969ddfe99260cd3f",
+        "2398f2d3f4db781b51ce21d0caaaf9e07c6970b06d5c935a587e9bc2e1be41c7",
+        "e3c58316c46bef9037d25e2b08f67bc5d1c81373e21bc0e0cfde30070ba1c988",
+        "b45360f7bc36430f7186d5d9f5cb10ee97a540bc85a86bd773ab8c70f4c97dfa"
+    ]
+}

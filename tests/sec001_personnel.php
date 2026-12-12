@@ -14,12 +14,12 @@ function normalize_digits(string $value): string {
 }
 function sec_webroot_files(): array {
     return array_merge(stab_webroot_files(), [
-        'admin/teachers.php','admin/import.php','teacher/index.php',
+        'admin/teachers.php','admin/import.php','admin/workload_helpers.php','teacher/index.php',
         'includes/import_helpers.php','includes/personnel_import.php','includes/student_history.php',
         'includes/personnel_profile_service.php',
         'includes/student_username.php','includes/student_registration_helpers.php',
         'includes/student_registration_service.php','includes/student_portal_helpers.php',
-        'includes/sms_limosms.php','includes/schedule_helpers.php',
+        'includes/sms_limosms.php','includes/schedule_helpers.php','includes/attendance_history.php',
     ]);
 }
 function sec_copy_webroot(string $root,string $destination): void {
@@ -194,7 +194,7 @@ final class SecHttp {
 function sec_http_tests(PDO $pdo,array $settings,string $database,int $admin,string $php): void {
     $temporary=sys_get_temp_dir().'/sec001_http_'.bin2hex(random_bytes(8));if(!mkdir($temporary,0700))throw new RuntimeException('Cannot create SEC HTTP directory');$process=null;
     try {
-        sec_copy_webroot(dirname(__DIR__),$temporary.'/app');mkdir($temporary.'/sessions',0700);mkdir($temporary.'/app/config',0700);
+        sec_copy_webroot(dirname(__DIR__),$temporary.'/app'); stab_expose_downstream_schema_faults($temporary.'/app');mkdir($temporary.'/sessions',0700);mkdir($temporary.'/app/config',0700);
         $configuration=['db_host'=>$settings['host'].';port='.($settings['port']??3306),'db_name'=>$database,'db_user'=>$settings['user'],'db_pass'=>$settings['password'],'base_url'=>'','registration_enabled'=>false,'limosms_api_key'=>'','registration_otp_pepper'=>'synthetic'];
         file_put_contents($temporary.'/app/config/config.php','<?php return '.var_export($configuration,true).';');chmod($temporary.'/app/config/config.php',0600);
         file_put_contents($temporary.'/router.php','<?php $_SERVER["HTTPS"]="on"; return false;');
