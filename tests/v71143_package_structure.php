@@ -13,6 +13,6 @@ $schema=file_get_contents($root.'/database/schema.sql');
 foreach(['course_assessments','course_marks','teaching_assignments'] as $name){
  if(!str_contains($schema,'CREATE TABLE IF NOT EXISTS '.$name))throw new RuntimeException('Base missing '.$name);
 }
-$version=file_get_contents($root.'/includes/version.php');
-if(!preg_match("/APP_VERSION = '7\.11\.4\.(\d+)'/",$version,$match) || (int)$match[1]<3)throw new RuntimeException('wrong version');
+require_once $root.'/includes/version.php';
+if (!version_compare(APP_VERSION, '7.11.4.3', '>=')) throw new RuntimeException('wrong version');
 echo "PASS package structure and migration dependencies\n";

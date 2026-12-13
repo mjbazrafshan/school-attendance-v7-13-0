@@ -24,10 +24,10 @@ MIGRATIONS = [
 ]
 
 
-def check_upgrade_guide(files):
+def check_upgrade_guide(files, label):
     guide = files.get(release.UPGRADE_GUIDE, b"").decode("utf-8")
-    if release.LABEL not in guide:
-        raise release.ReleaseError("Packaged UPDATE guide lacks the test-build designation")
+    if label not in guide:
+        raise release.ReleaseError("Packaged UPDATE guide lacks the release classification")
     release.check_guide_links(files, release.UPGRADE_GUIDE)
 
 
@@ -40,10 +40,12 @@ def main():
     parser.add_argument("candidate")
     parser.add_argument("migration", type=Path, nargs="?")
     args = parser.parse_args()
+    target = release.Source(args.source if args.candidate == "-" else args.candidate)
+    version = release.app_version(target, None)
     for package_type, archive in (("full", args.full), ("update", args.update)):
-        _, expected = release.package(SimpleNamespace(
+        metadata, expected = release.package(SimpleNamespace(
             type=package_type, source=args.source, candidate_tree=None if args.candidate == "-" else args.candidate,
-            expect_version="7.11.4.4", base=release.OLD_BASE if package_type == "update" else None,
+            expect_version=version, base=release.OLD_BASE if package_type == "update" else None,
         ))
         if archive.stat().st_size > release.TOTAL_LIMIT:
             raise release.ReleaseError("Rehearsal archive exceeds the validation limit")
@@ -54,15 +56,16 @@ def main():
                 release.check_guide_links(files, path)
             print(f"PASS {package_type.upper()} recovery guides and packaged relative links")
         if package_type == "update":
-            check_upgrade_guide(files)
-            print("PASS packaged UPDATE documentation includes the test label and has no missing relative links")
+            check_upgrade_guide(files, metadata["label"])
+            print("PASS packaged UPDATE documentation includes the release classification and has no missing relative links")
+        for guide in release.RC_GUIDES & files.keys():
+            release.check_guide_links(files, guide)
         release.write_extracted(args.work / package_type, files)
     base = release.Source(release.OLD_BASE)
     base_files = release.runtime(base, historical=True)
     for path in release.TEMPLATE_HEADERS.keys() | release.PROTECTIONS:
         base_files[path] = base.read(path)
     release.write_extracted(args.work / "installed", base_files)
-    target = release.Source(args.source if args.candidate == "-" else args.candidate)
     if release.ATT001_SQL in target.entries:
         migration, expected = release.attendance_migration(target)
         if args.migration is None or args.migration.stat().st_size != len(expected):
@@ -83,6 +86,7 @@ def main():
         **{f"{index:02}.sql": target.read("database/" + name) for index, name in enumerate(MIGRATIONS, 1)},
     })
     (args.work / "runtime.json").write_bytes(release.json_bytes(sorted(release.runtime(target))))
+    (args.work / "expected-version.txt").write_text(version + "\n")
     print("PASS validated actual FULL and UPDATE archives and prepared exact historical runtime")
 
 

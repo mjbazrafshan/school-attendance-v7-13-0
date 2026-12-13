@@ -1,10 +1,10 @@
 # راهنمای مهندسی و ساخت بسته
 
-**TEST BUILD — NOT APPROVED FOR PRODUCTION**
+**INTERNAL RELEASE CANDIDATE — NOT APPROVED FOR PRODUCTION**
 
 ## ورودی و فرمان‌ها
 
-سازندهٔ `tools/build_release.py` به Git و Python 3.10+ با کتابخانهٔ استاندارد و zlib نیاز دارد. خواندن برنامه از blob و tree دقیق Git صورت می‌گیرد. شاخه و tag را پیش از اجرا به SHA کامل کامیت تبدیل کنید. نسخهٔ مورد انتظار را صریح بدهید. نسخهٔ جاری `7.11.4.4` است. مبنای مصوب SEC-002 برابر `51bf0ae2e8d4219a79e6efc21cabd43c79f4257c` است. انتشار نسخهٔ پایدار برنامه‌ریزی‌شدهٔ `7.12.0` مجوز جداگانه می‌خواهد.
+سازندهٔ `tools/build_release.py` Git و Python 3.10+ با zlib می‌خواهد و فایل‌ها را از blob و tree دقیق Git می‌خواند. نامزد داخلی جاری `7.12.0` است. نمونه‌های تاریخی بخش بعد مربوط به خط مبنای پیش از ATT-001 و SEC-002 با شناسهٔ `51bf0ae2e8d4219a79e6efc21cabd43c79f4257c` هستند. منشأ UPDATE نامزد جاری `524a0140025bd92a76c64ba34651e46f20bbbdb0` است.
 
 ```bash
 source=51bf0ae2e8d4219a79e6efc21cabd43c79f4257c
@@ -49,3 +49,12 @@ ZIP تک‌دیسکی استاندارد به ترتیب واژه‌نامه‌�
 تطبیق بایت‌به‌بایت به همان سازنده، Python و zlib و ورودی‌های یکسان وابسته است. manifest همهٔ اعضا به‌جز خود manifest را پوشش می‌دهد. فایل `.sha256` هش ZIP کامل و `VALIDATION.json` اندازه، inventory، نسخه‌های محیط ساخت و هش ZIP را ثبت می‌کنند.
 
 قبل از پذیرش، آزمون‌های سازنده، QA کامل روی ماتریس PHP/MariaDB و نصب و ارتقا با همان ZIPهای بازبینی‌شده اجرا شوند. دو سازندهٔ تاریخی `tools/build_integrated_release.py` و `tools/build_full_from_zip.py` برای بازسازی فرایند قدیمی 7.10.1/7.11.4 نگهداری می‌شوند. [گزارش REL-001](codex/REL-001.md) · [گزارش REL-001-R1](codex/REL-001-R1.md)
+
+## ساخت نامزد داخلی 7.12.0 از کامیت
+
+```sh
+python3 tools/build_release.py build --type full --source "$COMMIT" --expect-version 7.12.0 --output-dir "$OUTPUT/full"
+python3 tools/build_release.py build --type update --source "$COMMIT" --base 524a0140025bd92a76c64ba34651e46f20bbbdb0 --expect-version 7.12.0 --output-dir "$OUTPUT/update"
+```
+
+`COMMIT` باید SHA کامل نسخه باشد. ساخت UPDATE، ZIP جداگانهٔ MIGRATION را هم تولید و به هش آن متصل می‌کند. سه ZIP را در دو ساخت مستقل مقایسه کنید و هویت کامیت و ساختار را از متادیتا احراز کنید. برای ارزیابی داخلی از ترتیب واحد و شروط توقف استفاده کنید. [راهنمای نامزد](DEPLOYMENT_7.12.0_FA.md)

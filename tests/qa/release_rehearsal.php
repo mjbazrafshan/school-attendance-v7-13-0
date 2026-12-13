@@ -65,6 +65,61 @@ function rel_expect_page(SecHttp $http, string $route, string $text = ''): void
     stab_check($status === 200 && str_contains($html, $text), 'HTTP response and expected content ' . $route);
 }
 
+function rel_check_installed_version(SecHttp $http, string $version): void
+{
+    [$status, $html] = $http->request('/index.php');
+    stab_check($status === 200 && str_contains($html, 'نسخه ' . $version), 'installed runtime displays APP_VERSION ' . $version);
+}
+
+function rel_check_historical_attendance(PDO $pdo, string $app, string $work, string $password): void
+{
+    $day = new DateTimeImmutable('-7 days', new DateTimeZone('Asia/Tehran'));
+    if ($day->format('w') === '5') $day = $day->modify('-1 day');
+    $lesson = $day->format('Y-m-d');
+    $start = $day->modify('-9 days')->format('Y-m-d');
+    $until = $day->modify('+1 day')->format('Y-m-d');
+    $weekday = ((int)$day->format('w') + 1) % 7;
+    $finance = static fn() => array_filter(rel_rows($pdo), static fn($table) => str_starts_with($table, 'finance_'), ARRAY_FILTER_USE_KEY);
+    $beforeFinance = $finance();
+    rel_with_server($app, $work, function (SecHttp $admin, string $address) use ($pdo, $password, $lesson, $start, $until, $weekday): void {
+        $teacher = new SecHttp($address);
+        stab_check($admin->login('rel_admin', $password) && $teacher->login('rel_teacher', $password),
+            'administrator and teacher authenticate on the activated UPDATE');
+        $financeRoute = '/admin/finance_reports.php?format=csv';
+        [$financeStatus, $beforeBalance] = $admin->request($financeRoute);
+        stab_check($financeStatus === 200 && str_contains($beforeBalance, '123456'), 'financial balance is visible before retrospective attendance');
+        $year = '/admin/academic_years.php';
+        stab_check($admin->request($year, ['_csrf'=>$admin->csrf($year),'action'=>'confirm_start','id'=>1,'starts_on'=>$start])[0] === 302,
+            'packaged administrator confirms the school year start');
+        $confirmation = '/admin/attendance_history.php';
+        $range = ['classes'=>[1], 'from'=>$start, 'last'=>$lesson];
+        $form = $range + ['_csrf'=>$admin->csrf($confirmation.'?'.http_build_query($range)), 'year'=>1,
+            'reviewed'=>'yes', 'kind'=>'both', 'evidence'=>'Synthetic rehearsal register', 'reason'=>'Checked historical lesson',
+            'plan'=>[1=>"1|$weekday|morning|1|"], 'members'=>[1=>"1|$start|$until|Synthetic roster"]];
+        stab_check($admin->request($confirmation, $form)[0] === 302, 'packaged administrator confirms the historical timetable and roster');
+        $slot = (int)$pdo->query('SELECT id FROM attendance_timetable_slots WHERE assignment_id=1')->fetchColumn();
+        stab_check($slot > 0, 'synthetic confirmed slot exists');
+        $route = "/teacher/attendance.php?confirmed_slot=$slot&date=$lesson";
+        rel_expect_page($teacher, $route, 'statuses[1]');
+        $form = ['_csrf'=>$teacher->csrf($route), '_attendance_date'=>$lesson, '_session_revision'=>'0', 'statuses'=>[1=>'present']];
+        stab_check($teacher->request($route, $form)[0] === 302, 'teacher enters packaged historical attendance');
+        $form['_session_revision'] = '1';
+        $form['statuses'][1] = 'late';
+        stab_check($teacher->request($route, $form)[0] === 302
+            && $pdo->query("SELECT r.status FROM attendance_records r JOIN attendance_sessions s ON s.id=r.session_id
+                WHERE s.confirmed_slot_id=$slot AND r.student_id=1")->fetchColumn() === 'late',
+            'teacher corrects the actual historical session');
+        $filters = http_build_query(['class_id'=>1, 'subject_id'=>1, 'period_no'=>1, 'date_from'=>$lesson, 'date_to'=>$lesson]);
+        rel_expect_page($admin, '/admin/reports.php?'.$filters, 'REL Synthetic Subject');
+        [$code, $csv] = $admin->request('/admin/export_report.php?view=daily&'.$filters);
+        stab_check($code === 200 && str_contains($csv, 'REL Synthetic Subject') && substr_count(trim($csv), "\n") === 1,
+            'packaged detailed report and CSV identify the filtered historical session');
+        stab_check(array_slice($admin->request($financeRoute), 0, 2) === [200, $beforeBalance],
+            'exported financial balances are unchanged by historical entry and correction');
+    });
+    stab_check($finance() === $beforeFinance, 'persisted financial data are unchanged by historical entry and correction');
+}
+
 function rel_check_extracted_php(string $full): void
 {
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($full, FilesystemIterator::SKIP_DOTS)) as $entry) {
@@ -345,6 +400,7 @@ $pdo = new PDO('mysql:host=127.0.0.1;port=' . $settings['port'] . ';charset=utf8
 echo 'Engine ' . $pdo->query('SELECT VERSION()')->fetchColumn() . '; PHP ' . PHP_VERSION . "\n";
 
 $migrationRequired = is_dir("$work/migration");
+$expectedVersion = trim(file_get_contents("$work/expected-version.txt"));
 $created = [];
 try {
     foreach (['full', 'update'] as $phase) {
@@ -370,7 +426,7 @@ try {
 
             $key = bin2hex(random_bytes(32));
             rel_config($full, $settings, $db, $key);
-            rel_with_server($full, $work, function (SecHttp $http) use ($password, $key, $pdo, $full): void {
+            rel_with_server($full, $work, function (SecHttp $http) use ($password, $key, $pdo, $full, $expectedVersion): void {
                 stab_check($http->request('/create_admin.php?plaintext_test=1')[0] === 403, 'setup requires HTTPS');
                 [$status, $html] = $http->request('/create_admin.php');
                 stab_check($status === 200 && !str_contains($html, $key), 'setup form keeps the private key out of HTML');
@@ -383,7 +439,7 @@ try {
                 stab_check($http->request('/create_admin.php')[0] === 403 && $http->request('/create_admin.php', $form)[0] === 403,
                     'setup refuses reuse by GET and POST');
                 stab_check($http->login('rel_admin', $password), 'fresh packaged admin login works');
-                rel_expect_page($http, '/index.php');
+                rel_check_installed_version($http, $expectedVersion);
                 rel_expect_page($http, '/admin/import.php', 'templates/personnel_comprehensive_v7_6.xlsx');
                 rel_expect_page($http, '/assets/css/app.css');
                 rel_expect_page($http, '/assets/fonts/vazirmatn-regular.woff2', 'wOF2');
@@ -469,9 +525,10 @@ try {
                 stab_check(rel_operator($work,'activate',$installed,$activation)===0,'verified target runtime and schema explicitly reopen admission');
             }
 
-            rel_with_server($installed, $work, function (SecHttp $http) use ($password, $date, $withFinancePolicy): void {
+            rel_with_server($installed, $work, function (SecHttp $http) use ($password, $date, $withFinancePolicy, $expectedVersion): void {
                 stab_check($http->login('rel_admin', $password), 'existing administrator login survives upgrade');
                 rel_expect_page($http, '/index.php', 'REL Synthetic School');
+                rel_check_installed_version($http, $expectedVersion);
                 rel_expect_page($http, '/admin/teachers.php', 'rel_teacher');
                 rel_expect_page($http, '/admin/personnel_attendance.php?date=' . $date, 'REL Teacher');
                 rel_expect_page($http, '/admin/reports.php', 'REL Class A');
@@ -487,6 +544,7 @@ try {
             rel_check_student_portal($installed, $work, $password);
             if ($withFinancePolicy) stab_check((int)$pdo->query('SELECT enabled FROM finance_settings WHERE id=1')->fetchColumn()===1, 'packaged UPDATE preserves enabled finance visibility');
             stab_check(rel_rows($pdo) === $beforeRows, 'school, student, personnel, attendance and financial data remain intact after HTTP checks');
+            if ($migrationRequired) rel_check_historical_attendance($pdo, $installed, $work, $password);
         }
         printf("PASS %s rehearsal in %.2f seconds\n", strtoupper($phase), (hrtime(true) - $started) / 1e9);
     }

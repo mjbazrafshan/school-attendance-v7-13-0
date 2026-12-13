@@ -20,6 +20,9 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 LABEL = "TEST BUILD — NOT APPROVED FOR PRODUCTION"
+RC_VERSION = "7.12.0"
+RC_LABEL = "INTERNAL RELEASE CANDIDATE — NOT APPROVED FOR PRODUCTION"
+RC_GUIDES = {"docs/DEPLOYMENT_7.12.0_FA.md", "docs/RELEASE_NOTES_7.12.0_FA.md", "docs/HOST_PREFLIGHT_FA.md"}
 FORMAT = 1
 OLD_BASE = "524a0140025bd92a76c64ba34651e46f20bbbdb0"
 SCHEMA = "database/schema.sql"
@@ -31,6 +34,7 @@ ATT001_GUIDE = "docs/ATTENDANCE_HISTORY_ADMIN_FA.md"
 ATT001_TEACHER_GUIDE = "docs/ATTENDANCE_TEACHER_FA.md"
 ATT001_SQL_HASH = "e6424cc9c998721111b2b51704a5a5017ec34c7ece4f36551613eb2bc0e6ee2e"
 ATT001_TARGET_SCHEMA = "7863368efb2c844ff4d15ec9caf0a30176bad6cecdc684685f5bc51355da0e0b"
+ATT001_TARGET_FINGERPRINT = "b45360f7bc36430f7186d5d9f5cb10ee97a540bc85a86bd773ab8c70f4c97dfa"
 ATT001_ARTIFACT = "ATT-001-TEST-BUILD-MIGRATION.zip"
 OLD_SCHEMA_HASH = "7b68fdff282d6cf3fb1789614eb5216d487f635e37287c4bebc1187d9780fbc2"
 STAMP = (1980, 1, 1, 0, 0, 0)
@@ -298,6 +302,10 @@ def app_version(source: Source, expected: str | None) -> str:
     return versions[0].decode("ascii")
 
 
+def release_label(version: str) -> str:
+    return RC_LABEL if version == RC_VERSION else LABEL
+
+
 def attendance_migration(source: Source) -> tuple[dict, bytes]:
     sql = payload_file(source, ATT001_SQL)
     manifest = payload_file(source, ATT001_MANIFEST)
@@ -305,9 +313,11 @@ def attendance_migration(source: Source) -> tuple[dict, bytes]:
     states = plan.get("schema_sha256", [])
     if (sha(sql) != ATT001_SQL_HASH or plan.get("sql_sha256") != ATT001_SQL_HASH
         or plan.get("label") != LABEL or plan.get("update_base") != OLD_BASE
-        or len(states) != 9 or len(set(states)) != 9
+        or len(states) != 9 or len(set(states)) != 9 or states[-1] != ATT001_TARGET_FINGERPRINT
         or not all(re.fullmatch(r"[a-f0-9]{64}", state) for state in states)):
         raise ReleaseError("Unrecognized ATT-001 migration approval")
+    version = app_version(source, None)
+    label = release_label(version)
     files = {
         "upgrade_att001.sql": sql,
         "att001-schema.json": manifest,
@@ -319,13 +329,16 @@ def attendance_migration(source: Source) -> tuple[dict, bytes]:
         )},
         "runtime-sha256.json": json_bytes({path: sha(data) for path,data in runtime(source).items()}),
         "ATTENDANCE_HISTORY_ADMIN_FA.md": payload_file(source, ATT001_GUIDE),
-        "TEST-BUILD.txt": (LABEL + "\n").encode(),
+        "TEST-BUILD.txt": (label + "\n").encode(),
     }
+    if version == RC_VERSION:
+        base = Source(OLD_BASE)
+        files["source-runtime-sha256.json"] = json_bytes({path: sha(base.read(path)) for path in runtime(base, historical=True)})
     is_commit = git("cat-file", "-t", source.tree).strip() == b"commit"
     source_tree = git("rev-parse", f"{source.tree}^{{tree}}").decode().strip()
     identity = {
-        "label": LABEL, "format_version": FORMAT, "package_type": "MIGRATION",
-        "application_version": app_version(source, None),
+        "label": label, "format_version": FORMAT, "package_type": "MIGRATION",
+        "application_version": version,
         "source_kind": "git-commit" if is_commit else "candidate-tree",
         "source_commit": source.tree if is_commit else None, "source_tree": source_tree,
         "update_base_commit": OLD_BASE, "sql_sha256": sha(sql),
@@ -333,13 +346,14 @@ def attendance_migration(source: Source) -> tuple[dict, bytes]:
     }
     files["RELEASE-METADATA.json"] = json_bytes(identity)
     files["PACKAGE-MANIFEST.json"] = json_bytes({
-        "format_version": FORMAT, "label": LABEL,
+        "format_version": FORMAT, "label": label,
         "files": {path: {"sha256": sha(data), "size_bytes": len(data)} for path, data in files.items()},
     })
     data = zip_bytes(files)
     verify_archive(data, files)
     return {
-        "artifact": ATT001_ARTIFACT, "archive_sha256": sha(data),
+        "artifact": f"school-attendance-{version}-MIGRATION.zip" if version == RC_VERSION and is_commit else ATT001_ARTIFACT,
+        "archive_sha256": sha(data),
         "source_commit": identity["source_commit"], "source_tree": source_tree,
         "sql_sha256": sha(sql), "metadata_sha256": sha(manifest),
         "source_schema_sha256": states[0], "target_schema_sha256": states[-1],
@@ -383,6 +397,7 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
         tree = revision(tree, "tree")
     source = Source(tree or commit)
     version = app_version(source, args.expect_version)
+    label = release_label(version)
     current = runtime(source)
     base_commit = None
     obsolete = []
@@ -407,8 +422,9 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
         if base_commit == commit and not tree:
             raise ReleaseError("UPDATE base and target are identical")
         base = Source(base_commit)
-        app_version(base, version)
         migration = migration_policy(source, base, base_commit)
+        base_version = "7.11.4.4" if version == RC_VERSION and migration == "att001-separate-required-migration" else version
+        app_version(base, base_version)
         previous = runtime(base, historical=True)
         if base_commit == OLD_BASE:
             previous.update({path: base.read(path) for path in TEMPLATE_HEADERS})
@@ -424,6 +440,8 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
 
     if ATT001_SQL in source.entries:
         current.update({path: payload_file(source,path) for path in (ATT001_GUIDE, ATT001_TEACHER_GUIDE)})
+    if version == RC_VERSION:
+        current.update({path: payload_file(source, path) for path in RC_GUIDES})
 
     if "includes/recovery_maintenance.php" in source.entries or RECOVERY_GUIDES & source.entries.keys():
         guide = "docs/INSTALL_FA.md" if args.type == "full" else UPGRADE_GUIDE
@@ -432,7 +450,7 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
             check_guide_links(current, path)
 
     metadata = {
-        "format_version": FORMAT, "label": LABEL, "package_type": args.type.upper(),
+        "format_version": FORMAT, "label": label, "package_type": args.type.upper(),
         "application_version": version, "source_kind": "candidate-tree" if tree else "git-commit",
         "source_commit": None if tree else commit, "candidate_parent_commit": commit if tree else None,
         "source_tree": tree or git("rev-parse", f"{commit}^{{tree}}").decode().strip(),
@@ -448,14 +466,18 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
             raise ReleaseError("Unrecognized ATT-001 target schema")
         if args.type == "update":
             metadata["required_migration"], _ = attendance_migration(source)
+        if version == RC_VERSION:
+            states = json.loads(source.read(ATT001_MANIFEST))["schema_sha256"]
+            metadata.update(source_schema_sha256=states[0], target_schema_sha256=states[-1],
+                            historical_update_base_commit=OLD_BASE)
     current["RELEASE-METADATA.json"] = json_bytes(metadata)
     current["TEST-BUILD.txt"] = (
-        f"{LABEL}\n\nPackage type: {args.type.upper()}\n"
+        f"{label}\n\nPackage type: {args.type.upper()}\n"
         "Read RELEASE-METADATA.json and follow the installation or upgrade guide for synthetic staging only.\n"
         "Verify the archive SHA256 before extracting. Review obsolete files separately; do not delete them automatically.\n"
     ).encode()
     manifest = {path: {"sha256": sha(data), "size_bytes": len(data)} for path, data in sorted(current.items())}
-    current["PACKAGE-MANIFEST.json"] = json_bytes({"format_version": FORMAT, "label": LABEL, "files": manifest})
+    current["PACKAGE-MANIFEST.json"] = json_bytes({"format_version": FORMAT, "label": label, "files": manifest})
     check_paths(current)
     return metadata, current
 
@@ -489,7 +511,8 @@ def verify_archive(data: bytes, expected: dict[str, bytes], expected_sha256: str
         actual = {name: archive.read(name) for name in names}  # Reading each member verifies its CRC.
     manifest = json.loads(actual["PACKAGE-MANIFEST.json"])
     fingerprints = {p: {"sha256": sha(b), "size_bytes": len(b)} for p, b in actual.items() if p != "PACKAGE-MANIFEST.json"}
-    if manifest != {"format_version": FORMAT, "label": LABEL, "files": fingerprints}:
+    label = json.loads(expected["RELEASE-METADATA.json"])["label"]
+    if manifest != {"format_version": FORMAT, "label": label, "files": fingerprints}:
         raise ReleaseError("Package manifest is incomplete or a member checksum differs")
     if actual != expected:
         raise ReleaseError("Archive bytes differ from the approved revision inventory")
@@ -556,6 +579,8 @@ def main() -> int:
         if args.command == "build":
             identity = ("candidate-" + args.candidate_tree[:12]) if args.candidate_tree else ("commit-" + args.source[:12])
             name = f"school-attendance-{args.expect_version}-TEST-BUILD-{identity}-{args.type.upper()}.zip"
+            if args.expect_version == RC_VERSION and not args.candidate_tree:
+                name = f"school-attendance-{args.expect_version}-{args.type.upper()}.zip"
             target = new_directory(args.output_dir)
             outputs = {
                 name: data, name + ".sha256": f"{sha(data)}  {name}\n".encode(),
@@ -565,9 +590,10 @@ def main() -> int:
             }
             if "required_migration" in metadata:
                 migration, artifact = attendance_migration(Source(args.candidate_tree or args.source))
-                outputs[ATT001_ARTIFACT] = artifact
-                outputs[ATT001_ARTIFACT + ".sha256"] = f"{migration['archive_sha256']}  {ATT001_ARTIFACT}\n".encode()
-                result["migration_archive"] = str(target / ATT001_ARTIFACT)
+                migration_name = migration["artifact"]
+                outputs[migration_name] = artifact
+                outputs[migration_name + ".sha256"] = f"{migration['archive_sha256']}  {migration_name}\n".encode()
+                result["migration_archive"] = str(target / migration_name)
             for path, content in outputs.items():
                 with (target / path).open("xb") as handle:
                     handle.write(content)

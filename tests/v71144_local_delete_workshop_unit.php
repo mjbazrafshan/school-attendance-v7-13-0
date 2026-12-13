@@ -39,6 +39,6 @@ must(str_contains($profile,'set_co_teacher'),'teacher profile can edit co-teache
 must(str_contains($profile,'profile-co-teacher'),'co-teacher selector disabled for non-workshop');
 $assign=file_get_contents($root.'/admin/assignments.php');
 must(str_contains($assign,"$".'r[\'is_workshop\']'),'assignment list respects workshop flag');
-$version=file_get_contents($root.'/includes/version.php');
-must(str_contains($version,"APP_VERSION = '7.11.4.4'"),'version updated');
+require_once $root.'/includes/version.php';
+must(version_compare(APP_VERSION, '7.11.4.4', '>='), 'version meets the historical minimum');
 echo 'PASS: '.$checks.' v7.11.4.4 structural/unit checks' . "\n";

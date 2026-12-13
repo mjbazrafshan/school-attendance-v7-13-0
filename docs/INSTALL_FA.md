@@ -1,6 +1,8 @@
 # نصب تازه و راه‌اندازی مدیر اولیه
 
-مخزن `mjbazrafshan/school-attendance-v7-10-1`، نسخه برنامه `7.11.4.4` و مبنای ممیزی `524a0140025bd92a76c64ba34651e46f20bbbdb0` است. تغییرات STAB-001 در شاخه `fix/core-stabilization-a1` برای بازبینی آماده می‌شوند.
+**INTERNAL RELEASE CANDIDATE — NOT APPROVED FOR PRODUCTION**
+
+این راهنما برای نصب تازهٔ نامزد `7.12.0` در مخزن `mjbazrafshan/school-attendance-v7-10-1` است. مبنای تاریخی ممیزی `7.11.4.4` و `524a0140025bd92a76c64ba34651e46f20bbbdb0` است. راه‌اندازی امن مدیر در STAB-001 از شاخهٔ `fix/core-stabilization-a1` آغاز شد.
 
 ## پیش‌نیازها
 
