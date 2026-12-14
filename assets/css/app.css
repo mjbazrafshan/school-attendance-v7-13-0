@@ -649,3 +649,38 @@ body,button,input,select,textarea{font-family:'Vazirmatn Self',Tahoma,'Segoe UI'
 .participation-filters{grid-template-columns:repeat(3,minmax(0,1fr))}.participation-filter-actions{grid-column:1/-1;display:flex;align-items:end;gap:8px;flex-wrap:wrap}.participation-value{font-weight:800;margin-bottom:6px;white-space:nowrap}.participation-track{height:9px;min-width:105px;border-radius:99px;overflow:hidden;background:#e5ebf6}.participation-fill{height:100%;background:linear-gradient(90deg,#0da58d,#3185df);border-radius:inherit;transition:width .2s ease}.participation-mobile{display:none}.participation-class-card{border:1px solid var(--border);border-radius:14px;padding:13px;margin:10px 0;background:#fff}.participation-class-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.participation-class-top strong{flex:1;min-width:165px}.participation-class-top b{color:#087c70}.participation-rank{display:inline-block;border-radius:999px;background:#edf4ff;color:#2b53aa;font-size:11px;padding:4px 9px}.participation-class-counts{display:flex;gap:5px 12px;flex-wrap:wrap;color:#53617a;font-size:12px;margin-top:10px}
 @media(max-width:720px){.participation-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.participation-desktop{display:none}.participation-mobile{display:block}}
 @media(max-width:440px){.participation-filters{grid-template-columns:1fr}.participation-filter-actions .btn{flex:1}}
+
+/* Historical attendance administrator forms */
+.history-activation .history-nav{margin:0 0 16px}
+.history-controls,.history-class-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.history-controls .history-wide{grid-column:1/-1}
+.history-field,.history-fieldset{min-width:0;margin:0}
+.history-field{display:block;font-weight:600}
+.history-field .filter-control{margin-block-start:5px;font-weight:400}
+.history-fieldset{border:1px solid var(--border);border-radius:12px;padding:12px}
+.history-fieldset legend{padding-inline:6px;font-weight:700}
+.history-class-actions{margin:0 0 10px}
+.history-activation [hidden]{display:none}
+.history-choice{display:flex;align-items:flex-start;gap:8px;cursor:pointer}
+.history-choice input,.history-table input[type="checkbox"]{flex:none;inline-size:1.15rem;block-size:1.15rem;accent-color:var(--primary);margin:3px 0 0}
+.history-class{padding:9px;border:1px solid var(--border);border-radius:9px;min-width:0;overflow-wrap:anywhere}
+.history-class:has(input:checked){background:#f1f5ff;border-color:#a1b3ef}
+.history-activation .jalali-picker-input{flex:1 1 0;width:100%;padding-inline:10px;font-size:14px}
+.history-activation .jalali-date,.history-date{direction:ltr;unicode-bidi:isolate;font-variant-numeric:tabular-nums}
+.history-date{white-space:nowrap;display:inline-block}
+.history-review h3{margin:16px 0 8px}
+.history-review table{width:100%;table-layout:fixed;margin:8px 0}
+.history-table th:first-child{width:4.7rem}
+.history-table th,.history-table td{white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+.history-table small{display:block;color:var(--muted);margin-block-start:3px}
+.history-advanced{padding:10px;border:1px solid var(--border);border-radius:9px;margin:12px 0}
+.history-advanced summary{cursor:pointer;font-weight:700;overflow-wrap:anywhere}
+.history-extra{background:#f6f8fc;border-radius:8px;padding:10px;margin:10px 0}
+.history-extra .btn{margin-block-start:9px}
+.history-empty,.history-reviewed{margin:12px 0}
+.history-activation .btn{white-space:normal;text-align:center}
+@media(max-width:600px){
+ .history-controls,.history-class-list{grid-template-columns:minmax(0,1fr)}
+ .history-table th:first-child{width:3.2rem}
+ .history-table th,.history-table td{padding:7px 4px}
+}

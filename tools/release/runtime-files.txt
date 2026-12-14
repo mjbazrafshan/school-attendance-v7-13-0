@@ -56,6 +56,7 @@ assets/fonts/Vazirmatn-Light.woff2
 assets/fonts/Vazirmatn-Medium.woff2
 assets/fonts/vazirmatn-bold.woff2
 assets/fonts/vazirmatn-regular.woff2
+assets/js/attendance-history.js
 assets/js/jalali-datepicker.js
 assets/js/persian-numerals.js
 assets/js/registration.js
@@ -65,6 +66,7 @@ includes/admin_permissions.php
 includes/app.php
 includes/att001_schema.php
 includes/attendance_confirmation.php
+includes/attendance_confirmation_view.php
 includes/attendance_history.php
 includes/auth_security.php
 includes/class_labels.php

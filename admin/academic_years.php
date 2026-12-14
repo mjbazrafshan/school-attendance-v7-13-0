@@ -75,7 +75,7 @@ require __DIR__ . '/../includes/header.php';
 <h2>آغاز رسمی سال جاری</h2>
 <?php if ($activeYear['starts_on']): ?>
 <p><?=e($activeYear['name'])?> · <?=e(jalali_date_display($activeYear['starts_on']))?></p>
-<a class="btn secondary" href="<?=e(url('admin/attendance_history.php'))?>">تأیید جمعی شواهد حضور گذشته</a>
+<a class="btn secondary" href="<?=e(url('admin/attendance_history.php'))?>">فعال‌سازی ثبت حضور و غیاب گذشته</a>
 <?php else: ?>
 <form method="post" class="filters">
 <?=csrf_field()?><input type="hidden" name="action" value="confirm_start"><input type="hidden" name="id" value="<?=(int)$activeYear['id']?>">

@@ -7,14 +7,14 @@ $pageTitle = 'گزارش روزانهٔ حضور و غیاب';
 $filters = attendance_report_filters(true);
 $filters['status'] = '';
 $filters['q'] = '';
-[$sessions, $visibleSessions, $nameGroups, $page, $pageCount] = attendance_report_snapshot($pdo,static function()use($pdo,$filters) {
+[$sessions, $visibleSessions, $nameGroups, $page, $pageCount, [$uniqueByClass,$uniqueTotal]] = attendance_report_snapshot($pdo,static function()use($pdo,$filters) {
     $rows = attendance_report_sessions($pdo,$filters,date('Y-m-d'));
     $pageSize = 40;
     $pageCount = max(1,(int)ceil(count($rows)/$pageSize));
     $page = max(1,min($pageCount,(int)($_GET['page'] ?? 1)));
     $visible = array_slice($rows,($page-1)*$pageSize,$pageSize);
     $ids = array_values(array_filter(array_column($visible,'session_id')));
-    return [$rows,$visible,attendance_report_names($pdo,$filters,$ids),$page,$pageCount];
+    return [$rows,$visible,attendance_report_names($pdo,$filters,$ids),$page,$pageCount,attendance_report_unique_students($pdo,$filters)];
 });
 $totals = attendance_report_totals($sessions);
 $classTotals = [];
@@ -108,15 +108,16 @@ require __DIR__.'/../includes/header.php';
 </section>
 <section class="card">
     <h2>جمع وضعیت‌های ثبت‌شده به تفکیک کلاس</h2>
-    <div class="table-wrap"><table><thead><tr><th>کلاس</th><?php foreach ($statuses as $label): ?><th><?=e($label)?></th><?php endforeach; ?><th>کل ثبت‌ها</th></tr></thead><tbody>
+    <p class="help-text">هر هنرجو در تعداد بدون تکرار یک‌بار شمرده می‌شود، حتی اگر در چند زنگ یا کلاس در این گزارش ثبت داشته باشد.</p>
+    <div class="table-wrap"><table><thead><tr><th>کلاس</th><?php foreach ($statuses as $label): ?><th><?=e($label)?></th><?php endforeach; ?><th>کل ثبت‌ها</th><th>هنرجو بدون تکرار</th></tr></thead><tbody>
     <?php foreach ($classTotals as $id=>$row):
         $classUrl = url('admin/class_report.php?'.http_build_query(['id'=>$id]+$query));
     ?>
         <tr data-attendance-class="<?=$id?>"><td><a href="<?=e($classUrl)?>"><?=e($row['confirmed_class_label'] ?? school_class_label($row))?></a></td>
         <?php foreach ($statuses as $status=>$label): ?><td><?=number_format($row['counts'][$status.'_count'])?></td><?php endforeach; ?>
-        <td><?=number_format($row['counts']['total_count'])?></td></tr>
+        <td><?=number_format($row['counts']['total_count'])?></td><td data-attendance-unique><?=number_format($uniqueByClass[$id] ?? 0)?></td></tr>
     <?php endforeach; ?>
-    <tr data-attendance-total><th>جمع گزارش</th><?php foreach ($statuses as $status=>$label): ?><td><?=number_format($totals[$status.'_count'])?></td><?php endforeach; ?><td><?=number_format($totals['total_count'])?></td></tr>
+    <tr data-attendance-total><th>جمع گزارش</th><?php foreach ($statuses as $status=>$label): ?><td><?=number_format($totals[$status.'_count'])?></td><?php endforeach; ?><td><?=number_format($totals['total_count'])?></td><td data-attendance-unique><?=number_format($uniqueTotal)?></td></tr>
     </tbody></table></div>
 </section>
 <?php if ($historicalClasses): ?>

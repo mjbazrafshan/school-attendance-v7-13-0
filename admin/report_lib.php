@@ -289,6 +289,22 @@ function attendance_report_names(PDO $pdo, array $filters, array $sessions): arr
     return $names;
 }
 
+/** Count people across the entire filtered snapshot, independent of session pagination. */
+function attendance_report_unique_students(PDO $pdo, array $filters): array
+{
+    [$source, $params] = attendance_report_query($filters);
+    $stmt = $pdo->prepare('SELECT c.id class_id, COUNT(DISTINCT ar.student_id) student_count'
+        .$source.' GROUP BY c.id WITH ROLLUP');
+    $stmt->execute($params);
+    $classes = [];
+    $total = 0;
+    foreach ($stmt as $row) {
+        if ($row['class_id'] === null) $total = (int)$row['student_count'];
+        else $classes[$row['class_id']] = (int)$row['student_count'];
+    }
+    return [$classes,$total];
+}
+
 
 /** Keep counts, expected slots and drill-downs on one committed database snapshot. */
 function attendance_report_snapshot(PDO $pdo, callable $read): mixed

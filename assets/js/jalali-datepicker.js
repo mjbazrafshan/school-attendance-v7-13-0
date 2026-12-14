@@ -129,7 +129,9 @@
     input.dataset.jalaliPickerReady = '1';
     input.readOnly = true;
     input.setAttribute('aria-haspopup', 'dialog');
-    input.setAttribute('aria-label', input.getAttribute('aria-label') || 'انتخاب تاریخ شمسی');
+    if (!input.hasAttribute('aria-label') && !input.hasAttribute('aria-labelledby') && !input.labels?.length) {
+      input.setAttribute('aria-label', 'انتخاب تاریخ شمسی');
+    }
     input.setAttribute('placeholder', input.getAttribute('placeholder') || 'برای انتخاب تاریخ کلیک کنید');
 
     const wrapper = document.createElement('div');
@@ -282,6 +284,10 @@
     window.addEventListener('resize', close);
     window.addEventListener('scroll', () => { if (!panel.hidden) close(); }, true);
   }
+
+  document.addEventListener('jalali:attach', event => {
+    event.target.querySelectorAll('input.jalali-date').forEach(attachPicker);
+  });
 
   document.addEventListener('DOMContentLoaded', function () {
     document.querySelectorAll('input.jalali-date').forEach(attachPicker);

@@ -96,6 +96,9 @@ function attendance_fixture_http(string $address, PDO $pdo, string $today, strin
     stab_check($status===200 && attendance_fixture_totals($body,'data-attendance-total')===[73,3,2,78]
         && attendance_fixture_totals($body,'data-attendance-class','1')===[73,3,2,78],
         'default day returns exact class and overall totals for the three lessons');
+    stab_check(str_contains(attendance_fixture_row($body,'data-attendance-total'),'<td data-attendance-unique>26</td>')
+        && str_contains(attendance_fixture_row($body,'data-attendance-class','1'),'<td data-attendance-unique>26</td>'),
+        '26 students across 78 attendance records are counted once in class and overall totals');
     foreach ([101=>['English QA',23,2,1,26],102=>['Arabic QA',25,0,1,26],103=>['Mathematics QA',25,1,0,26]] as $id=>$expected) {
         [$subject,$present,$absent,$late,$total] = $expected;
         $row = attendance_fixture_row($body,'data-attendance-session',(string)$id);

@@ -110,7 +110,9 @@ function att_test_request(string $address,PDO $pdo): void
     foreach ([[2,1,$start,$after],[2,2,$after,null],[3,1,$after,null]] as $interval) $membership->execute($interval);
     $preview=$confirmation.'?'.http_build_query(['classes'=>[1,2],'from'=>$start,'last'=>$after]);
     [$status,$body]=$admin->request($preview);
-    stab_check($status===200 && str_contains($body,'plan[1]') && str_contains($body,'members[2]'),'range preview supports multiple classes');
+    stab_check($status===200 && str_contains($body,'data-review-class="1"') && str_contains($body,'data-review-class="2"')
+        && str_contains($body,'data-review-kind="plan"') && str_contains($body,'data-review-kind="members"')
+        && !str_contains($body,'<textarea'),'range preview supports multiple classes');
     $form=['_csrf'=>$admin->csrf($preview),'year'=>1,'classes'=>[1,2],'from'=>$start,'last'=>$after,
         'reviewed'=>'yes','kind'=>'both','evidence'=>'Synthetic school register','reason'=>'Reviewed timetable',
         'plan'=>$plan,'members'=>$roster];
@@ -120,9 +122,32 @@ function att_test_request(string $address,PDO $pdo): void
     stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_timetable_ranges')->fetchColumn()===0
         && (int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_intervals')->fetchColumn()===0,
         'cross-class roster conflict rolls back the entire bulk confirmation');
-    stab_check($admin->request($confirmation,$form)[0]===302
+    $end = (new DateTimeImmutable($until))->modify('-1 day')->format('Y-m-d');
+    $beforeTransfer = (new DateTimeImmutable($after))->modify('-1 day')->format('Y-m-d');
+    $row = static fn($student,$begin,$last)=>['student'=>(string)$student,'start'=>$begin,'end'=>$last];
+    $slot = static fn($assignment,$shift,$period,$co)=>['assignment'=>(string)$assignment,'day'=>(string)$weekday,
+        'shift'=>$shift,'period'=>(string)$period,'co'=>$co];
+    $structured = $form;
+    unset($structured['plan'],$structured['members'],$structured['evidence'],$structured['reason']);
+    $structured['review_data'] = json_encode([
+        1=>['plan'=>[$slot(1,'morning',1,'3'),$slot(1,'afternoon',2,'3')],
+            'members'=>[$row(1,$start,$end),$row(2,$start,$beforeTransfer),$row(3,$after,$end)]],
+        2=>['plan'=>[$slot(2,'morning',2,'')],'members'=>[$row(4,$start,$end)]],
+    ]);
+    $structured['source_type'] = 'review';
+    $structured['reason_type'] = 'activation';
+    [$undocumented,$message] = $admin->request($confirmation,array_replace($structured,['kind'=>'roster']));
+    stab_check($undocumented === 200 && str_contains($message,'مرجع مدرک')
+        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_timetable_ranges')->fetchColumn()===0,
+        'structured review alone cannot approve undocumented rows');
+    $structured['source_type'] = 'school';
+    $structured['source_ref'] = 'Synthetic school register';
+    stab_check($admin->request($confirmation,$structured)[0]===302
         && (int)$pdo->query('SELECT COUNT(*) FROM attendance_timetable_ranges')->fetchColumn()===2,
-        'bulk approval records both class ranges');
+        'bulk approval records both class ranges from the reviewed table rows');
+    stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_sessions')->fetchColumn()===0
+        && (int)$pdo->query('SELECT COUNT(*) FROM finance_student_charges')->fetchColumn()===0,
+        'activation creates neither attendance sessions nor financial charges');
     $admin->request($confirmation,$form);
     stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_ranges')->fetchColumn()===2,
         'overlapping confirmation leaves timetable and roster unchanged');
@@ -227,7 +252,7 @@ try {
             (4,'0104','Other','Student',2,1)");
     sec_copy_webroot($root,"$temp/app");
     foreach (['admin/academic_years.php','admin/attendance_history.php','admin/reports.php','admin/export_report.php',
-        'admin/report_lib.php','teacher/index.php','teacher/attendance.php','includes/attendance_confirmation.php'] as $name) {
+        'admin/report_lib.php','teacher/index.php','teacher/attendance.php','includes/attendance_confirmation.php','includes/attendance_confirmation_view.php','assets/js/attendance-history.js'] as $name) {
         $path = "$temp/app/$name";
         if (!is_dir(dirname($path))) mkdir(dirname($path),0700,true);
         if (!copy(stab_authorized_source($root,$name),$path)) throw new RuntimeException('Cannot copy the verified web fixture.');

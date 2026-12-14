@@ -116,7 +116,7 @@ foreach(admin_permission_catalog() as $permissionKey=>$permission){
 <?php endforeach; endforeach; ?>
 </tbody></table></div>
 <?php elseif ($week < $thisWeek): ?>
-<p>برای گذشتهٔ این هفته زنگ تأییدشدهٔ قابل نمایش پیدا نشد. اگر کلاس برگزار شده است، شواهد به بررسی مدیر نیاز دارد.</p>
+<p>مدیر هنوز برنامهٔ گذشتهٔ این هفته را برای شما تأیید نکرده است. اگر کلاس برگزار شده، از مدیر بخواهید برنامه و فهرست همان تاریخ را بررسی کند.</p>
 <?php endif; ?>
 <?php if ($week > $thisWeek): ?><p>ثبت حضور برای آینده مجاز نیست.</p><?php endif; ?>
 </section>
