@@ -26,7 +26,7 @@ if ($classHistory && $filters['class_id'] < 1) {
     exit('برای خروجی تاریخی، کلاس معتبر انتخاب کنید.');
 }
 [$baseSql,$params] = attendance_report_query($filters,$classHistory);
-$sql = "SELECT ses.session_date,ses.session_no,COALESCE(hs.shift,ses.lesson_shift,ts.shift) session_shift,
+$sql = "SELECT ses.id session_id,ses.session_date,ses.session_no,COALESCE(hs.shift,ses.lesson_shift,ts.shift) session_shift,
     st.student_code,st.first_name,st.last_name,
     CASE WHEN ay.is_current=1 THEN st.national_code ELSE NULL END national_code,
     c.name class_name,c.code class_code,hr.class_label confirmed_class_label,
@@ -35,10 +35,14 @@ $sql = "SELECT ses.session_date,ses.session_no,COALESCE(hs.shift,ses.lesson_shif
     ' ORDER BY ses.session_date DESC,c.id,ts.shift,ses.session_no,ses.id,st.last_name,st.first_name,st.id';
 
 try {
-    $stmt=$pdo->prepare($sql);
-    $stmt->execute($params);
-    $rows=(static function () use ($stmt): Generator {
-        yield ['تاریخ','نوبت جلسه','شیفت','کد دانش‌آموزی','نام','نام خانوادگی','کد ملی','کلاس','کد کلاس','پایه','رشته','سال تحصیلی','درس','نام دبیر','نام خانوادگی دبیر','وضعیت حضور'];
+    [$stmt,$rosters] = attendance_report_snapshot($pdo,static function() use ($pdo,$baseSql,$sql,$params) {
+        $rosters = attendance_report_recorded_rosters($pdo,$baseSql,$params);
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        return [$stmt,$rosters];
+    });
+    $rows=(static function () use ($stmt,$rosters): Generator {
+        yield ['تاریخ','نوبت جلسه','شیفت','کد دانش‌آموزی','نام','نام خانوادگی','کد ملی','کلاس','کد کلاس','پایه','رشته','سال تحصیلی','درس','نام دبیر','نام خانوادگی دبیر','وضعیت حضور','وضعیت فهرست جلسه'];
         while ($row=$stmt->fetch()) {
             yield [
                 csv_export_text(jalali_date_display($row['session_date'])),
@@ -51,6 +55,7 @@ try {
                 csv_export_text($row['year_name']), csv_export_text($row['subject_title']),
                 csv_export_text($row['teacher_first']), csv_export_text($row['teacher_last']),
                 csv_export_text(attendance_status_label($row['status'])),
+                csv_export_text($rosters[$row['session_id']]),
             ];
         }
     })();

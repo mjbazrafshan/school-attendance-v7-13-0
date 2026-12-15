@@ -268,9 +268,9 @@ function attendance_report_sessions(PDO $pdo, array $filters, string $today): ar
 function attendance_report_roster_states(PDO $pdo, array &$rows, string $today): void
 {
     require_once __DIR__.'/../includes/attendance_history.php';
-    $byClass = [];
+    $byClass = $expectedBySession = [];
     foreach ($rows as $i=>$row) {
-        if ($row['state']==='cancelled' || $row['state']==='legacy') continue;
+        if ($row['state']==='cancelled') continue;
         if (!empty($row['confirmed_id']) || $row['session_date']<$today) {
             $byClass[$row['class_id']][$row['session_date']][] = $i;
         }
@@ -282,14 +282,41 @@ function attendance_report_roster_states(PDO $pdo, array &$rows, string $today):
         foreach ($dates as $date=>$indices) {
             $ids = attendance_roster_ids($ranges,$date);
             foreach ($indices as $i) {
-                if ($ids===[] && !$rows[$i]['total_count']) {
-                    $rows[$i]['state'] = 'roster_empty';
-                } elseif ($ids===null || ($rows[$i]['total_count'] && (int)$rows[$i]['total_count']!==count($ids))) {
-                    $rows[$i]['state'] = 'roster_review';
+                $row = $rows[$i];
+                if ($ids===null) {
+                    if ($row['state']!=='legacy') $rows[$i]['state'] = 'roster_review';
+                    continue;
                 }
+                if (!$ids && $row['state']!=='legacy') $rows[$i]['state'] = 'roster_empty';
+                if ($row['session_id']) $expectedBySession[$row['session_id']] = $ids;
             }
         }
     }
+    $mismatches = attendance_mismatched_sessions($pdo,$expectedBySession);
+    foreach ($rows as $i=>$row) {
+        if (isset($mismatches[$row['session_id']])) $rows[$i]['state'] = 'roster_mismatch';
+    }
+}
+
+/** Recorded detail and CSV share the same scope and snapshot as the rows they annotate. */
+function attendance_report_recorded_rosters(PDO $pdo, string $baseSql, array $params): array
+{
+    $today = date('Y-m-d');
+    $stmt = $pdo->prepare('SELECT DISTINCT ses.id session_id,c.id class_id,ses.session_date,hs.id confirmed_id,
+        COALESCE(hs.shift,ses.lesson_shift,ts.shift) session_shift'.$baseSql);
+    $stmt->execute($params);
+    $sessions = [];
+    foreach ($stmt as $row) {
+        $state = $row['session_shift']===null ? 'legacy' : 'registered';
+        if (!$row['confirmed_id'] && $row['session_date']===$today) $state = 'current';
+        if ($row['session_date']>$today) $state = 'roster_review';
+        $sessions[] = $row + ['state'=>$state];
+    }
+    attendance_report_roster_states($pdo,$sessions,$today);
+    $labels = ['current'=>'فهرست امروز','registered'=>'مطابق فهرست تاریخی'] + attendance_report_state_labels();
+    $result = [];
+    foreach ($sessions as $row) $result[$row['session_id']] = $labels[$row['state']];
+    return $result;
 }
 
 function attendance_report_state_labels(): array
@@ -297,6 +324,7 @@ function attendance_report_state_labels(): array
     return [
         'registered' => 'دارای ثبت حضور',
         'roster_review' => 'نیازمند بررسی فهرست',
+        'roster_mismatch' => 'مغایرت فهرست هنرجویان',
         'roster_empty' => 'بدون هنرجو در این تاریخ',
         'missing' => 'زنگ تأییدشدهٔ برنامه جاری، بدون ثبت',
         'confirmed_missing' => 'زنگ تأییدشدهٔ تاریخی، بدون ثبت',

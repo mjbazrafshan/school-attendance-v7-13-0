@@ -274,7 +274,7 @@ function export_http_reports(SecHttp $manager, SecHttp $anonymous, SecHttp $dele
     [$status,$body]=$delegate->request($attendance.'?class_id=1&q=0007&date_to=2026-01-04');
     stab_check($status===200,'delegated administrator with reports ACL can export attendance');
     $rows=export_http_csv($body);
-    stab_check($rows[0]===['تاریخ','نوبت جلسه','شیفت','کد دانش‌آموزی','نام','نام خانوادگی','کد ملی','کلاس','کد کلاس','پایه','رشته','سال تحصیلی','درس','نام دبیر','نام خانوادگی دبیر','وضعیت حضور'],
+    stab_check($rows[0]===['تاریخ','نوبت جلسه','شیفت','کد دانش‌آموزی','نام','نام خانوادگی','کد ملی','کلاس','کد کلاس','پایه','رشته','سال تحصیلی','درس','نام دبیر','نام خانوادگی دبیر','وضعیت حضور','وضعیت فهرست جلسه'],
         'attendance report column order');
     stab_check(count($rows)===2 && array_slice($rows[1],3,4)===['0007',"'".$fixture[0],$fixture[1],'0012']
         && $rows[1][8]==='0001','attendance text, identifiers, student and class filters');
@@ -547,7 +547,7 @@ try {
     stab_copy_webroot($root,$temporary.'/app');
     stab_expose_downstream_schema_faults($temporary.'/app');
     $paths=['admin/data_export.php','admin/export_report.php','admin/finance_reports.php','admin/login_history.php',
-        'admin/registration_participation.php','admin/report_lib.php','includes/data_transfer.php','includes/export_temp_files.php',
+        'admin/registration_participation.php','admin/report_lib.php','includes/attendance_history.php','includes/schedule_helpers.php','includes/data_transfer.php','includes/export_temp_files.php',
         'includes/registration_participation.php','includes/finance_installment_service.php','includes/finance_ledger.php'];
     mkdir($temporary.'/app/admin',0700);
     foreach ($paths as $relative) {

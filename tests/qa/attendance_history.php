@@ -520,6 +520,92 @@ function att_test_request(string $address,PDO $pdo): void
     $confirmedGaps=$lifeSnapshot();
     stab_check($lifePost($allEmpty,$withDoc)[0]===302 && $confirmedGaps===$lifeSnapshot(),'repeated documented gap request preserves audit decisions');
 
+    att_test_identity($pdo,$admin,$teacher,$lesson,$lifeSnapshot);
+}
+
+function att_test_identity(PDO $pdo, SecHttp $admin, SecHttp $teacher, string $lesson, callable $snapshot): void
+{
+    $previous=(new DateTimeImmutable($lesson))->modify('-7 days')->format('Y-m-d');
+    $expected=range(101,130);
+    $slots=$pdo->query('SELECT z.period_no,z.id FROM attendance_timetable_slots z
+        JOIN attendance_timetable_ranges r ON r.id=z.range_id WHERE r.class_id=3')->fetchAll(PDO::FETCH_KEY_PAIR);
+    $state=static fn()=>[$snapshot(),$pdo->query('SELECT * FROM attendance_session_revisions ORDER BY session_id')->fetchAll()];
+    $csvRows=static function(string $scope) use($admin): array {
+        [$http,$csv]=$admin->request('/admin/export_report.php'.$scope);
+        if ($http!==200) throw new RuntimeException('Expected an attendance CSV');
+        return array_map(static fn($line)=>str_getcsv($line,',','"',''),array_slice(explode("\n",trim($csv)),1));
+    };
+    $warning='مغایرت فهرست هنرجویان';
+    foreach ([
+        ['swapped',$lesson,1,[4,...range(101,129)]],
+        ['missing',$lesson,3,range(101,129)],
+        ['extra',$previous,1,[4,...$expected]],
+        ['complete',$previous,3,$expected],
+    ] as [$case,$day,$period,$ids]) {
+        $slot=(int)$slots[$period];
+        $path="/teacher/attendance.php?confirmed_slot=$slot&date=$day";
+        $scope="?class_id=3&date_from=$day&date_to=$day&period_no=$period";
+        $payload=['_csrf'=>$teacher->csrf($path),'_attendance_date'=>$day,'_session_revision'=>'0',
+            'statuses'=>array_fill_keys(array_reverse($expected),'present')];
+        if ($case==='complete') {
+            stab_check($teacher->request($path,$payload)[0]===302,'first historical entry for all 30 pupils');
+            $sid=(int)$pdo->query("SELECT id FROM attendance_sessions WHERE confirmed_slot_id=$slot AND session_date='$day'")->fetchColumn();
+        } else {
+            if ($case==='swapped') {
+                // A failed correction must also roll back a provisional link to an old scheduled bell.
+                $pdo->prepare("INSERT INTO attendance_sessions(assignment_id,session_date,session_no,schedule_id,created_by)
+                    SELECT 3,?,1,id,2 FROM teaching_schedule WHERE assignment_id=3 AND period_no=1")->execute([$day]);
+            } else {
+                $pdo->prepare("INSERT INTO attendance_sessions(assignment_id,session_date,session_no,created_by,
+                    lesson_class_id,lesson_shift,confirmed_slot_id,confirmed_slot_linked_by,confirmed_slot_linked_at)
+                    VALUES(3,?,?,2,3,'afternoon',?,2,NOW())")->execute([$day,$period,$slot]);
+            }
+            $sid=(int)$pdo->lastInsertId();
+            $insert=$pdo->prepare("INSERT INTO attendance_records(session_id,student_id,status,marked_by) VALUES(?,?,'present',2)");
+            foreach ($ids as $id) $insert->execute([$sid,$id]);
+            $pdo->exec("INSERT INTO attendance_change_log(session_id,student_id,old_status,new_status,changed_by)
+                SELECT $sid,student_id,NULL,status,2 FROM attendance_records WHERE session_id=$sid;
+                INSERT INTO attendance_session_revisions(session_id,revision,updated_by) VALUES($sid,1,2)");
+        }
+        $records=static fn()=>$pdo->query("SELECT student_id,status FROM attendance_records WHERE session_id=$sid ORDER BY student_id")->fetchAll(PDO::FETCH_KEY_PAIR);
+        stab_check($records()===array_fill_keys($ids,'present'),"$case exact initial database identities");
+        $before=$state();
+        $report=$admin->request('/admin/reports.php'.$scope)[1];
+        $form=$teacher->request($path)[1];
+        $payload['_session_revision']='1';
+        $payload['statuses'][101]='late';
+        $filtered=$csvRows($scope.'&q=009101');
+        if ($case==='complete') {
+            stab_check(str_contains($report,'data-attendance-session="'.$sid.'" data-attendance-state="registered"')
+                && str_contains($form,'id="attendance-form"') && count($filtered)===1 && $filtered[0][16]==='مطابق فهرست تاریخی',
+                'valid session stays editable and a filtered CSV still checks the entire roster');
+            $marks=array_fill_keys($expected,'present');
+            $marks[101]='late';
+            stab_check($teacher->request($path,$payload)[0]===302 && $records()===$marks
+                && (int)$pdo->query("SELECT COUNT(*) FROM attendance_change_log WHERE session_id=$sid")->fetchColumn()===31
+                && (int)$pdo->query("SELECT revision FROM attendance_session_revisions WHERE session_id=$sid")->fetchColumn()===2
+                && $csvRows($scope.'&q=009101')[0][15]==='تأخیر','valid correction changes only the requested mark with one audit and revision');
+            continue;
+        }
+        $week=$teacher->request('/teacher/index.php?date='.$day)[1];
+        stab_check(str_contains($form,$warning) && !str_contains($form,'id="attendance-form"')
+            && str_contains($week,$warning) && !str_contains(html_entity_decode($week),$path),"$case teacher warning and no editable form or link");
+        stab_check(str_contains($report,'data-attendance-session="'.$sid.'" data-attendance-state="roster_mismatch"')
+            && str_contains($report,$warning) && str_contains($admin->request("/admin/missing_attendance.php?class_id=3&date=$day&period_no=$period")[1],$warning)
+            && str_contains($admin->request('/admin/class_report.php'.$scope.'&id=3')[1],$warning),"$case flagged in session, pending and class reports");
+        stab_check(count($filtered)===1 && $filtered[0][16]===$warning,"$case searching one pupil cannot hide another pupil's discrepancy");
+        $codes=array_map(static fn($id)=>$id===4?'0104':"009$id",$ids);
+        sort($codes,SORT_STRING);
+        foreach (['','daily','class_history'] as $view) {
+            $rows=$csvRows($scope.'&view='.$view);
+            $actual=array_column($rows,3);
+            sort($actual,SORT_STRING);
+            stab_check($actual===$codes && array_column($rows,15)===array_fill(0,count($ids),'حاضر')
+                && array_column($rows,16)===array_fill(0,count($ids),$warning),"$case $view CSV preserves recorded identities and marks with warning");
+        }
+        stab_check($teacher->request($path,$payload)[0]===302 && $before===$state(),
+            "$case direct correction cannot change sessions, links, revisions, marks, audits, evidence or charges");
+    }
 }
 
 function att_test_server(string $temp): array
@@ -637,7 +723,7 @@ try {
             (1,'0101','Present','Student',1,1),(2,'0102','Former','Student',2,0),(3,'0103','Late','Student',1,1),
             (4,'0104','Other','Student',2,1)");
     sec_copy_webroot($root,"$temp/app");
-    foreach (['admin/academic_years.php','admin/attendance_history.php','admin/reports.php','admin/export_report.php',
+    foreach (['admin/class_report.php','admin/missing_attendance.php','admin/academic_years.php','admin/attendance_history.php','admin/reports.php','admin/export_report.php',
         'admin/report_lib.php','teacher/index.php','teacher/attendance.php','includes/attendance_confirmation.php','includes/attendance_confirmation_view.php','assets/js/attendance-history.js'] as $name) {
         $path = "$temp/app/$name";
         if (!is_dir(dirname($path))) mkdir(dirname($path),0700,true);

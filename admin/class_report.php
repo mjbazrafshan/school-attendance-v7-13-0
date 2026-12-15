@@ -24,7 +24,7 @@ $filters = attendance_report_filters();
 $filters['class_id'] = $classId;
 $filters['status'] = '';
 $filters['q'] = '';
-[$totals,$studentRows,$detailRows] = attendance_report_snapshot($pdo,static function()use($pdo,$filters,$classId) {
+[$totals,$studentRows,$detailRows,$rosters] = attendance_report_snapshot($pdo,static function()use($pdo,$filters,$classId) {
     [$baseSql, $baseParams] = attendance_report_query($filters,true);
     $countColumns = attendance_report_count_columns();
     $summaryStmt = $pdo->prepare('SELECT '.$countColumns.$baseSql);
@@ -42,14 +42,14 @@ $filters['q'] = '';
     $rosterStmt->execute([...$baseParams,$classId]);
     $studentRows = $rosterStmt->fetchAll();
 
-    $detailSql = "SELECT ses.session_date,ses.session_no,COALESCE(hs.shift,ses.lesson_shift,ts.shift) session_shift,
+    $detailSql = "SELECT ses.id session_id,ses.session_date,ses.session_no,COALESCE(hs.shift,ses.lesson_shift,ts.shift) session_shift,
             COALESCE(hs.subject_label,sub.title) subject_title,u.first_name teacher_first,u.last_name teacher_last,
             st.student_code,st.first_name,st.last_name,ar.status".$baseSql.
         ' ORDER BY ses.session_date DESC,ses.session_no,sub.title,ses.id,st.last_name,st.first_name,st.id LIMIT 1000';
     $detailStmt = $pdo->prepare($detailSql);
     $detailStmt->execute($baseParams);
     $detailRows = $detailStmt->fetchAll();
-    return [$totals,$studentRows,$detailRows];
+    return [$totals,$studentRows,$detailRows,attendance_report_recorded_rosters($pdo,$baseSql,$baseParams)];
 });
 $teachers = $pdo->query("SELECT u.id,u.first_name,u.last_name FROM users u JOIN personnel_profiles pp ON pp.user_id=u.id JOIN personnel_positions p ON p.id=pp.position_id WHERE u.role='teacher' AND p.title IN ('دبیر','هنرآموز','هنر آموز','هنر‌آموز') ORDER BY u.last_name,u.first_name")->fetchAll();
 $exportParams = ['view'=>'class_history'] + attendance_report_filters_url($filters);
@@ -83,9 +83,9 @@ require __DIR__.'/../includes/header.php';
     </tbody></table></div>
 </section>
 <section class="card"><h2>ریز حضور و غیاب جلسات</h2><p class="help-text">حداکثر ۱۰۰۰ رکورد جدیدتر در صفحه نمایش داده می‌شود؛ فایل خروجی، تمام رکوردهای منطبق با فیلتر را شامل می‌شود.</p>
-    <div class="table-wrap"><table><thead><tr><th>تاریخ</th><th>نوبت</th><th>درس</th><th>دبیر</th><th>کد دانش‌آموزی</th><th>دانش‌آموز</th><th>وضعیت</th></tr></thead><tbody>
-    <?php foreach ($detailRows as $r): $badgeClass = match($r['status']) {'present'=>'success','absent'=>'danger','late'=>'warning',default=>''}; ?><tr><td><?= e(jalali_date_display($r['session_date'])) ?></td><td><?= e(($r['session_shift'] ? (($r['session_shift']==='morning'?'صبح':'عصر').' / ') : 'سوابق قدیمی / ').session_period_label((int)$r['session_no'])) ?></td><td><?= e($r['subject_title']) ?></td><td><?= e(trim($r['teacher_first'].' '.$r['teacher_last'])) ?></td><td><?= e($r['student_code']) ?></td><td><?= e(trim($r['first_name'].' '.$r['last_name'])) ?></td><td><span class="badge <?= e($badgeClass) ?>"><?= e(attendance_status_label($r['status'])) ?></span></td></tr><?php endforeach; ?>
-    <?php if (!$detailRows): ?><tr><td colspan="7" class="empty">برای این فیلترها هنوز حضور و غیابی ثبت نشده است.</td></tr><?php endif; ?>
+    <div class="table-wrap"><table><thead><tr><th>تاریخ</th><th>نوبت</th><th>درس</th><th>دبیر</th><th>کد دانش‌آموزی</th><th>دانش‌آموز</th><th>وضعیت</th><th>وضعیت فهرست جلسه</th></tr></thead><tbody>
+    <?php foreach ($detailRows as $r): $badgeClass = match($r['status']) {'present'=>'success','absent'=>'danger','late'=>'warning',default=>''}; ?><tr><td><?= e(jalali_date_display($r['session_date'])) ?></td><td><?= e(($r['session_shift'] ? (($r['session_shift']==='morning'?'صبح':'عصر').' / ') : 'سوابق قدیمی / ').session_period_label((int)$r['session_no'])) ?></td><td><?= e($r['subject_title']) ?></td><td><?= e(trim($r['teacher_first'].' '.$r['teacher_last'])) ?></td><td><?= e($r['student_code']) ?></td><td><?= e(trim($r['first_name'].' '.$r['last_name'])) ?></td><td><span class="badge <?= e($badgeClass) ?>"><?= e(attendance_status_label($r['status'])) ?></span></td><td><?=e($rosters[$r['session_id']])?></td></tr><?php endforeach; ?>
+    <?php if (!$detailRows): ?><tr><td colspan="8" class="empty">برای این فیلترها هنوز حضور و غیابی ثبت نشده است.</td></tr><?php endif; ?>
     </tbody></table></div>
 </section>
 <?php require __DIR__.'/../includes/footer.php'; ?>

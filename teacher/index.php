@@ -59,7 +59,7 @@ $selected = new DateTimeImmutable($selectedDate);
 $week = $selected->modify('-'.attendance_history_day($selectedDate).' days');
 $thisWeek = $now->modify('-'.attendance_history_day($today).' days');
 $year = attendance_history_year($pdo);
-$historicalWeek = $weeklyRosters = [];
+$historicalWeek = $weeklyRosters = $expectedBySession = [];
 if ($year && $year['starts_on'] && $week <= $now) {
     $q = $pdo->prepare('SELECT z.id confirmed_id,z.assignment_id,z.weekday,z.shift,z.period_no,z.subject_label,
         r.class_id,r.class_label,r.valid_from,r.valid_until
@@ -76,21 +76,31 @@ if ($year && $year['starts_on'] && $week <= $now) {
         $weeklyRosters[$classId] ??= attendance_roster_review($pdo,$classId,
             $week->format('Y-m-d'),$week->modify('+7 days')->format('Y-m-d'));
         $roster = attendance_roster_ids($weeklyRosters[$classId],$day);
+        $session = null;
         $canOpen = !$context['cancelled'] && !empty($roster);
         if ($context['cancelled']) {
             $state = 'لغوشده';
         } elseif ($roster===null) {
             $state = 'نیازمند بررسی فهرست';
-        } elseif (!$roster) {
-            $state = 'بدون هنرجو در این تاریخ';
         } else {
             try {
-                $state = attendance_bell_session($pdo,$context,$day) ? 'ثبت‌شده' : 'ثبت‌نشده';
+                $session = attendance_bell_session($pdo,$context,$day);
+                $state = !$roster ? 'بدون هنرجو در این تاریخ' : ($session ? 'ثبت‌شده' : 'ثبت‌نشده');
+                if ($session) $expectedBySession[$session['id']] = $roster;
             } catch (AttendanceHistoryError) {
                 $state = 'نیازمند بررسی';
             }
         }
-        $historicalWeek[$day][] = $slot + ['state'=>$state,'can_open'=>$canOpen];
+        $historicalWeek[$day][] = $slot + ['state'=>$state,'can_open'=>$canOpen,'session_id'=>$session['id'] ?? null];
+    }
+    $mismatches = attendance_mismatched_sessions($pdo,$expectedBySession);
+    foreach ($historicalWeek as $day=>$slots) {
+        foreach ($slots as $i=>$slot) {
+            if (isset($mismatches[$slot['session_id']])) {
+                $historicalWeek[$day][$i]['state'] = 'مغایرت فهرست هنرجویان';
+                $historicalWeek[$day][$i]['can_open'] = false;
+            }
+        }
     }
 }
 

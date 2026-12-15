@@ -157,7 +157,7 @@ function attendance_fixture_http(string $address, PDO $pdo, string $today, strin
     [$status,$pastCsv]=$admin->request('/admin/export_report.php?view=class_history&class_id=2');
     $pastRows=attendance_fixture_csv($pastCsv);
     stab_check($status===200 && count($pastRows)===2 && $pastRows[1][3]==='0027','historical class CSV matches the explicit class');
-    $header = ['تاریخ','نوبت جلسه','شیفت','کد دانش‌آموزی','نام','نام خانوادگی','کد ملی','کلاس','کد کلاس','پایه','رشته','سال تحصیلی','درس','نام دبیر','نام خانوادگی دبیر','وضعیت حضور'];
+    $header = ['تاریخ','نوبت جلسه','شیفت','کد دانش‌آموزی','نام','نام خانوادگی','کد ملی','کلاس','کد کلاس','پایه','رشته','سال تحصیلی','درس','نام دبیر','نام خانوادگی دبیر','وضعیت حضور','وضعیت فهرست جلسه'];
     foreach (['administrator'=>$admin,'reports delegate'=>$delegate] as $role=>$client) {
         $historyScope = http_build_query(['view'=>'class_history','class_id'=>2,
             'date_from'=>$past,'date_to'=>$past,'teacher_id'=>$co,'subject_id'=>1,'period_no'=>1,'q'=>'990027']);

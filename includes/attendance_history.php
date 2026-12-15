@@ -327,6 +327,30 @@ function attendance_roster_ids(array $ranges, string $date): ?array
     return $ids;
 }
 
+/** Compare student primary keys, independently of display order, names or codes. */
+function attendance_roster_ids_match(array $expected, array $recorded): bool
+{
+    if (count($expected)!==count($recorded)) return false;
+    return count(array_intersect_key(array_fill_keys($expected,true),array_fill_keys($recorded,true)))===count($expected);
+}
+
+/** Check whole sessions even when a report is filtered to one pupil or status.
+ * A bell without any marks is still awaiting its first submission.
+ */
+function attendance_mismatched_sessions(PDO $pdo, array $expectedBySession): array
+{
+    $mismatches = [];
+    foreach (array_chunk(array_keys($expectedBySession),200) as $sessions) {
+        $params = implode(',',array_fill(0,count($sessions),'?'));
+        $q = $pdo->prepare("SELECT session_id,student_id FROM attendance_records WHERE session_id IN ($params)");
+        $q->execute($sessions);
+        foreach ($q->fetchAll(PDO::FETCH_GROUP | PDO::FETCH_COLUMN) as $session=>$ids) {
+            if (!attendance_roster_ids_match($expectedBySession[$session],$ids)) $mismatches[$session] = true;
+        }
+    }
+    return $mismatches;
+}
+
 function attendance_history_roster(PDO $pdo, int $class, string $date, bool $lock=false): ?array
 {
     $until = (new DateTimeImmutable($date))->modify('+1 day')->format('Y-m-d');

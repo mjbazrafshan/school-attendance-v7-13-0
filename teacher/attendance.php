@@ -35,6 +35,7 @@ try {
     $policy = attendance_restrict_to_scheduled_day($pdo);
     $backRoute = $historical ? 'teacher/index.php?date='.rawurlencode($date) : 'teacher/index.php';
     $guidance = '';
+    $mismatchMessage = 'مغایرت فهرست هنرجویان با ثبت‌های این جلسه. اصلاح متوقف شد. برای بررسی مدارک به مدیر مراجعه کنید.';
     if ($historical) {
         $assignment = attendance_history_known_slot($pdo,$slotId,$actor,$date);
         if (!$assignment) {
@@ -161,6 +162,10 @@ if (is_post()) {
         $q = $pdo->prepare('SELECT student_id,status FROM attendance_records WHERE session_id=? FOR UPDATE');
         $q->execute([$sessionId]);
         $previous = $q->fetchAll(PDO::FETCH_KEY_PAIR);
+        // Recheck the locked rows even on a direct POST. Roll back any provisional bell link too.
+        if ($historical && $previous && !attendance_roster_ids_match($rosterIds,array_keys($previous))) {
+            throw new AttendanceHistoryError($mismatchMessage);
+        }
         $audit = $pdo->prepare('INSERT INTO attendance_change_log(session_id,student_id,old_status,new_status,changed_by) VALUES(?,?,?,?,?)');
         $save = $pdo->prepare('INSERT INTO attendance_records(session_id,student_id,status,note,marked_by) VALUES(?,?,?,NULL,?)
             ON DUPLICATE KEY UPDATE status=VALUES(status),marked_by=VALUES(marked_by),marked_at=CURRENT_TIMESTAMP');
@@ -198,6 +203,11 @@ try {
         $q = $pdo->prepare('SELECT student_id,status FROM attendance_records WHERE session_id=?');
         $q->execute([$sessionId]);
         $recordMap = $q->fetchAll(PDO::FETCH_KEY_PAIR);
+        if ($historical && !$assignment['cancelled'] && $students!==null && $recordMap
+            && !attendance_roster_ids_match(array_column($students,'id'),array_keys($recordMap))) {
+            $guidance = $mismatchMessage;
+            $readOnly = true;
+        }
     }
 } catch (PDOException) {
     attendance_read_unavailable();
