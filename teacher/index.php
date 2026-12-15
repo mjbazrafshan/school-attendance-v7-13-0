@@ -85,7 +85,7 @@ if ($year && $year['starts_on'] && $week <= $now) {
         } else {
             try {
                 $session = attendance_bell_session($pdo,$context,$day);
-                $state = !$roster ? 'بدون هنرجو در این تاریخ' : ($session ? 'ثبت‌شده' : 'ثبت‌نشده');
+                $state = !$roster ? 'بدون هنرجو در این تاریخ' : 'ثبت‌نشده';
                 if ($session) $expectedBySession[$session['id']] = $roster;
             } catch (AttendanceHistoryError) {
                 $state = 'نیازمند بررسی';
@@ -93,10 +93,13 @@ if ($year && $year['starts_on'] && $week <= $now) {
         }
         $historicalWeek[$day][] = $slot + ['state'=>$state,'can_open'=>$canOpen,'session_id'=>$session['id'] ?? null];
     }
-    $mismatches = attendance_mismatched_sessions($pdo,$expectedBySession);
+    $states = attendance_session_roster_states($pdo,$expectedBySession);
     foreach ($historicalWeek as $day=>$slots) {
         foreach ($slots as $i=>$slot) {
-            if (isset($mismatches[$slot['session_id']])) {
+            $state = $states[$slot['session_id']] ?? null;
+            if ($state==='registered') {
+                $historicalWeek[$day][$i]['state'] = 'ثبت‌شده';
+            } elseif ($state==='roster_mismatch') {
                 $historicalWeek[$day][$i]['state'] = 'مغایرت فهرست هنرجویان';
                 $historicalWeek[$day][$i]['can_open'] = false;
             }

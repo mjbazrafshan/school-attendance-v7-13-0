@@ -264,13 +264,19 @@ function attendance_report_sessions(PDO $pdo, array $filters, string $today): ar
     return $rows;
 }
 
+// A live schedule can also have a confirmed slot. Today's ordinary entry still uses active pupils.
+function attendance_report_live_roster(array $row, string $today): bool
+{
+    return $row['session_date']===$today && (!empty($row['schedule_id']) || empty($row['confirmed_id']));
+}
+
 // Preserve all recorded rows, counts and drill-downs. Only change the review designation.
 function attendance_report_roster_states(PDO $pdo, array &$rows, string $today): void
 {
     require_once __DIR__.'/../includes/attendance_history.php';
     $byClass = $expectedBySession = [];
     foreach ($rows as $i=>$row) {
-        if ($row['state']==='cancelled') continue;
+        if ($row['state']==='cancelled' || attendance_report_live_roster($row,$today)) continue;
         if (!empty($row['confirmed_id']) || $row['session_date']<$today) {
             $byClass[$row['class_id']][$row['session_date']][] = $i;
         }
@@ -292,9 +298,9 @@ function attendance_report_roster_states(PDO $pdo, array &$rows, string $today):
             }
         }
     }
-    $mismatches = attendance_mismatched_sessions($pdo,$expectedBySession);
+    $states = attendance_session_roster_states($pdo,$expectedBySession);
     foreach ($rows as $i=>$row) {
-        if (isset($mismatches[$row['session_id']])) $rows[$i]['state'] = 'roster_mismatch';
+        if (($states[$row['session_id']] ?? null)==='roster_mismatch') $rows[$i]['state'] = 'roster_mismatch';
     }
 }
 
@@ -302,13 +308,13 @@ function attendance_report_roster_states(PDO $pdo, array &$rows, string $today):
 function attendance_report_recorded_rosters(PDO $pdo, string $baseSql, array $params): array
 {
     $today = date('Y-m-d');
-    $stmt = $pdo->prepare('SELECT DISTINCT ses.id session_id,c.id class_id,ses.session_date,hs.id confirmed_id,
+    $stmt = $pdo->prepare('SELECT DISTINCT ses.id session_id,c.id class_id,ses.session_date,ts.id schedule_id,hs.id confirmed_id,
         COALESCE(hs.shift,ses.lesson_shift,ts.shift) session_shift'.$baseSql);
     $stmt->execute($params);
     $sessions = [];
     foreach ($stmt as $row) {
         $state = $row['session_shift']===null ? 'legacy' : 'registered';
-        if (!$row['confirmed_id'] && $row['session_date']===$today) $state = 'current';
+        if (attendance_report_live_roster($row,$today)) $state = 'current';
         if ($row['session_date']>$today) $state = 'roster_review';
         $sessions[] = $row + ['state'=>$state];
     }

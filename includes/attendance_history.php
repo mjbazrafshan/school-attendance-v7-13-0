@@ -334,21 +334,45 @@ function attendance_roster_ids_match(array $expected, array $recorded): bool
     return count(array_intersect_key(array_fill_keys($expected,true),array_fill_keys($recorded,true)))===count($expected);
 }
 
-/** Check whole sessions even when a report is filtered to one pupil or status.
- * A bell without any marks is still awaiting its first submission.
- */
-function attendance_mismatched_sessions(PDO $pdo, array $expectedBySession): array
+/** Empty records can mean lost marks. Either independent trace rules out a first submission. */
+function attendance_prior_submissions(PDO $pdo, array $sessions, bool $lock=false): array
 {
-    $mismatches = [];
+    if (!$sessions) return [];
+    $params = implode(',',array_fill(0,count($sessions),'?'));
+    $q = $pdo->prepare("SELECT DISTINCT s.id FROM attendance_sessions s
+        LEFT JOIN attendance_session_revisions r ON r.session_id=s.id
+        LEFT JOIN attendance_change_log l ON l.session_id=s.id
+        WHERE s.id IN ($params) AND (r.revision>0 OR l.id IS NOT NULL)".($lock ? ' FOR UPDATE' : ''));
+    $q->execute(array_values($sessions));
+    return array_fill_keys($q->fetchAll(PDO::FETCH_COLUMN),true);
+}
+
+function attendance_roster_mismatch(PDO $pdo, int $session, array $expected, array $recorded, bool $lock=false): bool
+{
+    if ($recorded) return !attendance_roster_ids_match($expected,$recorded);
+    return (bool)attendance_prior_submissions($pdo,[$session],$lock);
+}
+
+/** Check whole sessions even when a report is filtered to one pupil or status. */
+function attendance_session_roster_states(PDO $pdo, array $expectedBySession): array
+{
+    $states = [];
     foreach (array_chunk(array_keys($expectedBySession),200) as $sessions) {
         $params = implode(',',array_fill(0,count($sessions),'?'));
         $q = $pdo->prepare("SELECT session_id,student_id FROM attendance_records WHERE session_id IN ($params)");
         $q->execute($sessions);
-        foreach ($q->fetchAll(PDO::FETCH_GROUP | PDO::FETCH_COLUMN) as $session=>$ids) {
-            if (!attendance_roster_ids_match($expectedBySession[$session],$ids)) $mismatches[$session] = true;
+        $records = $q->fetchAll(PDO::FETCH_GROUP | PDO::FETCH_COLUMN);
+        $prior = attendance_prior_submissions($pdo,array_diff($sessions,array_keys($records)));
+        foreach ($sessions as $session) {
+            if (isset($records[$session])) {
+                $states[$session] = attendance_roster_ids_match($expectedBySession[$session],$records[$session])
+                    ? 'registered' : 'roster_mismatch';
+            } else {
+                $states[$session] = isset($prior[$session]) ? 'roster_mismatch' : 'unmarked';
+            }
         }
     }
-    return $mismatches;
+    return $states;
 }
 
 function attendance_history_roster(PDO $pdo, int $class, string $date, bool $lock=false): ?array

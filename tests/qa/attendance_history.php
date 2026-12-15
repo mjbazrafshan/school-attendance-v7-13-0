@@ -520,16 +520,17 @@ function att_test_request(string $address,PDO $pdo): void
     $confirmedGaps=$lifeSnapshot();
     stab_check($lifePost($allEmpty,$withDoc)[0]===302 && $confirmedGaps===$lifeSnapshot(),'repeated documented gap request preserves audit decisions');
 
-    att_test_identity($pdo,$admin,$teacher,$lesson,$lifeSnapshot);
+    $state=static fn()=>[$lifeSnapshot(),$pdo->query('SELECT * FROM attendance_session_revisions ORDER BY session_id')->fetchAll()];
+    att_test_identity($pdo,$admin,$teacher,$lesson,$state);
+    att_test_empty_sessions($pdo,$admin,$teacher,$lesson,$state);
 }
 
-function att_test_identity(PDO $pdo, SecHttp $admin, SecHttp $teacher, string $lesson, callable $snapshot): void
+function att_test_identity(PDO $pdo, SecHttp $admin, SecHttp $teacher, string $lesson, callable $state): void
 {
     $previous=(new DateTimeImmutable($lesson))->modify('-7 days')->format('Y-m-d');
     $expected=range(101,130);
     $slots=$pdo->query('SELECT z.period_no,z.id FROM attendance_timetable_slots z
         JOIN attendance_timetable_ranges r ON r.id=z.range_id WHERE r.class_id=3')->fetchAll(PDO::FETCH_KEY_PAIR);
-    $state=static fn()=>[$snapshot(),$pdo->query('SELECT * FROM attendance_session_revisions ORDER BY session_id')->fetchAll()];
     $csvRows=static function(string $scope) use($admin): array {
         [$http,$csv]=$admin->request('/admin/export_report.php'.$scope);
         if ($http!==200) throw new RuntimeException('Expected an attendance CSV');
@@ -576,6 +577,9 @@ function att_test_identity(PDO $pdo, SecHttp $admin, SecHttp $teacher, string $l
         $payload['statuses'][101]='late';
         $filtered=$csvRows($scope.'&q=009101');
         if ($case==='complete') {
+            $week=html_entity_decode($teacher->request('/teacher/index.php?date='.$day)[1]);
+            stab_check(str_contains($form,'حضور و غیاب ثبت شده') && str_contains($week,$path.'">ثبت‌شده</a>'),
+                'complete session shows saved status on both teacher pages');
             stab_check(str_contains($report,'data-attendance-session="'.$sid.'" data-attendance-state="registered"')
                 && str_contains($form,'id="attendance-form"') && count($filtered)===1 && $filtered[0][16]==='مطابق فهرست تاریخی',
                 'valid session stays editable and a filtered CSV still checks the entire roster');
@@ -587,6 +591,7 @@ function att_test_identity(PDO $pdo, SecHttp $admin, SecHttp $teacher, string $l
                 && $csvRows($scope.'&q=009101')[0][15]==='تأخیر','valid correction changes only the requested mark with one audit and revision');
             continue;
         }
+        stab_check(!str_contains($form,'حضور و غیاب ثبت شده'),"$case mismatch has no simultaneous success badge");
         $week=$teacher->request('/teacher/index.php?date='.$day)[1];
         stab_check(str_contains($form,$warning) && !str_contains($form,'id="attendance-form"')
             && str_contains($week,$warning) && !str_contains(html_entity_decode($week),$path),"$case teacher warning and no editable form or link");
@@ -606,6 +611,83 @@ function att_test_identity(PDO $pdo, SecHttp $admin, SecHttp $teacher, string $l
         stab_check($teacher->request($path,$payload)[0]===302 && $before===$state(),
             "$case direct correction cannot change sessions, links, revisions, marks, audits, evidence or charges");
     }
+}
+
+function att_test_empty_sessions(PDO $pdo, SecHttp $admin, SecHttp $teacher, string $lesson, callable $state): void
+{
+    // One active pupil today. Both pupils belong to the approved dated roster.
+    $previous=(new DateTimeImmutable($lesson))->modify('-7 days')->format('Y-m-d');
+    $tomorrow=(new DateTimeImmutable('tomorrow'))->format('Y-m-d');
+    $weekday=attendance_history_day($lesson);
+    $pdo->exec("INSERT INTO school_classes(id,academic_year_id,grade_id,major_id,name,code) VALUES(15,1,1,1,'Empty sessions','HG15');
+        INSERT INTO students(id,student_code,first_name,last_name,class_id,active) VALUES
+            (301,'00301','Synthetic','Active',15,1),(302,'00302','Synthetic','Inactive',15,0);
+        INSERT INTO student_class_history(student_id,class_id,valid_from,changed_by) VALUES(301,15,'$previous',1),(302,15,'$previous',1);
+        INSERT INTO teaching_assignments(id,class_id,subject_id,teacher_user_id) VALUES(15,15,1,2);
+        INSERT INTO teaching_schedule(assignment_id,weekday,shift,period_no) VALUES(15,$weekday,'morning',2)");
+    $schedule=(int)$pdo->lastInsertId();
+    $pdo->exec("INSERT INTO attendance_timetable_ranges(class_id,academic_year_id,class_label,valid_from,valid_until,evidence_ref,change_reason,confirmed_by)
+        VALUES(15,1,'Empty sessions','$previous','$tomorrow','Synthetic','Test',1);
+        INSERT INTO attendance_timetable_slots(range_id,assignment_id,source_schedule_id,subject_id,subject_label,teacher_id,weekday,shift,period_no)
+        VALUES(LAST_INSERT_ID(),15,$schedule,1,'Synthetic',2,$weekday,'morning',2)");
+    $slot=(int)$pdo->lastInsertId();
+    $pdo->exec("INSERT INTO attendance_roster_ranges(class_id,academic_year_id,valid_from,valid_until,evidence_ref,change_reason,confirmed_by)
+        VALUES(15,1,'$previous','$tomorrow','Synthetic','Test',1);
+        INSERT INTO attendance_roster_intervals(range_id,student_id,valid_from,valid_until)
+        VALUES(LAST_INSERT_ID(),301,'$previous','$tomorrow'),(LAST_INSERT_ID(),302,'$previous','$tomorrow')");
+    foreach (['revision'=>$lesson,'audit'=>$previous] as $case=>$day) {
+        $path="/teacher/attendance.php?confirmed_slot=$slot&date=$day";
+        $scope="?class_id=15&date_from=$day&date_to=$day";
+        $pdo->exec("INSERT INTO attendance_sessions(assignment_id,session_date,session_no,schedule_id,created_by)
+            VALUES(15,'$day',2,$schedule,2)");
+        $sid=(int)$pdo->lastInsertId();
+        $form=$teacher->request($path)[1];
+        $week=html_entity_decode($teacher->request('/teacher/index.php?date='.$day)[1]);
+        stab_check(str_contains($form,'id="attendance-form"') && str_contains($form,'آماده ثبت')
+            && !str_contains($form,'حضور و غیاب ثبت شده') && str_contains($week,$path.'">ثبت‌نشده</a>'),
+            "$case pristine session is unmarked and open for first entry on both teacher pages");
+        $payload=['_csrf'=>$teacher->csrf($path),'_attendance_date'=>$day,'_session_revision'=>$case==='revision'?'2':'0',
+            'statuses'=>[301=>'present',302=>'late']];
+        if ($case==='revision') {
+            $pdo->exec("INSERT INTO attendance_session_revisions(session_id,revision,updated_by) VALUES($sid,2,2)");
+        } else {
+            $pdo->exec("INSERT INTO attendance_change_log(session_id,student_id,old_status,new_status,changed_by)
+                VALUES($sid,301,NULL,'present',2)");
+        }
+        $before=$state();
+        $form=$teacher->request($path)[1];
+        $week=html_entity_decode($teacher->request('/teacher/index.php?date='.$day)[1]);
+        $report=$admin->request('/admin/reports.php'.$scope)[1];
+        $csv=$admin->request('/admin/export_report.php'.$scope)[1];
+        stab_check(str_contains($form,'مغایرت') && !str_contains($form,'id="attendance-form"')
+            && !str_contains($form,'حضور و غیاب ثبت شده') && !str_contains($week,$path)
+            && str_contains($week,'مغایرت'),"$case evidence alone blocks empty session without a success badge");
+        stab_check(str_contains($report,'data-attendance-session="'.$sid.'" data-attendance-state="roster_mismatch"')
+            && str_contains($report,'data-attendance-count="total">0<') && str_contains($csv,'وضعیت فهرست جلسه')
+            && !str_contains(trim($csv),"\n"),"$case report flags loss without inventing any CSV rows");
+        stab_check($teacher->request($path,$payload)[0]===302 && $before===$state(),
+            "$case direct POST cannot repopulate lost marks, bind the slot or alter audit and revision");
+    }
+    $today=date('Y-m-d');
+    // Friday cannot have a confirmed timetable slot.
+    if (attendance_history_day($today)!==$weekday) return;
+    $path="/teacher/attendance.php?assignment_id=15&schedule_id=$schedule";
+    $post=['_csrf'=>$teacher->csrf($path),'_attendance_date'=>$today,'_session_revision'=>'0','statuses'=>[301=>'present']];
+    $teacher->request($path,$post);
+    $post['_session_revision']='1';
+    $post['statuses'][301]='late';
+    $teacher->request($path,$post);
+    $sid=(int)$pdo->query("SELECT id FROM attendance_sessions WHERE confirmed_slot_id=$slot AND session_date='$today' AND schedule_id=$schedule")->fetchColumn();
+    $scope="?class_id=15&date_from=$today&date_to=$today";
+    $report=$admin->request('/admin/reports.php'.$scope)[1];
+    $csv=$admin->request('/admin/export_report.php'.$scope.'&view=daily')[1];
+    stab_check($sid && $pdo->query("SELECT student_id,status FROM attendance_records WHERE session_id=$sid")->fetchAll(PDO::FETCH_KEY_PAIR)===[301=>'late']
+        && (int)$pdo->query("SELECT COUNT(*) FROM attendance_change_log WHERE session_id=$sid")->fetchColumn()===2,
+        'ordinary entry and correction use only active pupils today even with a confirmed slot');
+    stab_check(str_contains($report,'data-attendance-session="'.$sid.'" data-attendance-state="registered"')
+        && !str_contains($report,'data-attendance-state="roster_mismatch"') && substr_count(trim($csv),"\n")===1
+        && str_contains($csv,'فهرست امروز') && str_contains($csv,'تأخیر') && !str_contains($csv,'مغایرت'),
+        'today report and CSV use the live roster even with a confirmed slot');
 }
 
 function att_test_server(string $temp): array

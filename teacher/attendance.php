@@ -163,7 +163,7 @@ if (is_post()) {
         $q->execute([$sessionId]);
         $previous = $q->fetchAll(PDO::FETCH_KEY_PAIR);
         // Recheck the locked rows even on a direct POST. Roll back any provisional bell link too.
-        if ($historical && $previous && !attendance_roster_ids_match($rosterIds,array_keys($previous))) {
+        if ($historical && attendance_roster_mismatch($pdo,$sessionId,$rosterIds,array_keys($previous),true)) {
             throw new AttendanceHistoryError($mismatchMessage);
         }
         $audit = $pdo->prepare('INSERT INTO attendance_change_log(session_id,student_id,old_status,new_status,changed_by) VALUES(?,?,?,?,?)');
@@ -203,8 +203,8 @@ try {
         $q = $pdo->prepare('SELECT student_id,status FROM attendance_records WHERE session_id=?');
         $q->execute([$sessionId]);
         $recordMap = $q->fetchAll(PDO::FETCH_KEY_PAIR);
-        if ($historical && !$assignment['cancelled'] && $students!==null && $recordMap
-            && !attendance_roster_ids_match(array_column($students,'id'),array_keys($recordMap))) {
+        if ($historical && !$assignment['cancelled'] && $students!==null
+            && attendance_roster_mismatch($pdo,$sessionId,array_column($students,'id'),array_keys($recordMap))) {
             $guidance = $mismatchMessage;
             $readOnly = true;
         }
@@ -212,6 +212,7 @@ try {
 } catch (PDOException) {
     attendance_read_unavailable();
 }
+$saved = !$readOnly && !empty($recordMap);
 $guidance = $guidance ?: ($historical ? 'تاریخ درس و زمان واقعی ثبت جداگانه حفظ می‌شوند.' : 'ثبت این فرم برای تاریخ امروز است.');
 $pageTitle = $historical ? 'ثبت حضور و غیاب گذشته' : 'ثبت حضور و غیاب امروز';
 require __DIR__ . '/../includes/header.php';
@@ -223,7 +224,7 @@ require __DIR__ . '/../includes/header.php';
             <p class="help-text"><?= e($assignment['class_label'] ?? school_class_label($assignment)) ?> · سال تحصیلی <?= e($assignment['year_name']) ?></p>
             <p class="help-text attendance-schedule-label"><?= e(school_slot_label((int)$scheduleContext['weekday'], (string)$scheduleContext['shift'], (int)$scheduleContext['period_no'])) ?></p>
         </div>
-        <span class="badge <?= $sessionId ? 'success' : '' ?>"><?= $sessionId ? 'حضور و غیاب ثبت شده' : 'ثبت حضور و غیاب' ?></span>
+        <span class="badge <?= $saved ? 'success' : '' ?>"><?= $readOnly ? 'فقط مشاهده' : ($saved ? 'حضور و غیاب ثبت شده' : 'ثبت حضور و غیاب') ?></span>
     </div>
     <div class="report-summary attendance-overview-stats">
         <div class="summary-pill">تعداد دانش‌آموز <strong><?= $students===null ? 'نیازمند بررسی' : persian_digits((string)count($students)) ?></strong></div>
@@ -237,7 +238,7 @@ require __DIR__ . '/../includes/header.php';
 <section class="card">
     <div class="attendance-section-title">
         <h2>فهرست دانش‌آموزان</h2>
-        <span class="badge <?= $readOnly ? '' : ($sessionId ? 'success' : '') ?>"><?= $readOnly ? 'فقط مشاهده' : ($sessionId ? 'اطلاعات جلسه قابل اصلاح است' : 'آماده ثبت') ?></span>
+        <span class="badge <?= $saved ? 'success' : '' ?>"><?= $readOnly ? 'فقط مشاهده' : ($saved ? 'اطلاعات جلسه قابل اصلاح است' : 'آماده ثبت') ?></span>
     </div>
     <div class="note">برای هر دانش‌آموز «حاضر»، «غایب» یا «تأخیر» را تعیین کنید. وضعیت جلسه فقط برای تاریخ و زنگ نمایش‌داده‌شده ذخیره می‌شود.</div>
     <?php if ($students===null): ?>
