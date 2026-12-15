@@ -77,11 +77,10 @@ function rel_check_historical_attendance(PDO $pdo, string $app, string $work, st
     if ($day->format('w') === '5') $day = $day->modify('-1 day');
     $lesson = $day->format('Y-m-d');
     $start = $day->modify('-9 days')->format('Y-m-d');
-    $until = $day->modify('+1 day')->format('Y-m-d');
     $weekday = ((int)$day->format('w') + 1) % 7;
     $finance = static fn() => array_filter(rel_rows($pdo), static fn($table) => str_starts_with($table, 'finance_'), ARRAY_FILTER_USE_KEY);
     $beforeFinance = $finance();
-    rel_with_server($app, $work, function (SecHttp $admin, string $address) use ($pdo, $password, $lesson, $start, $until, $weekday): void {
+    rel_with_server($app, $work, function (SecHttp $admin, string $address) use ($pdo, $password, $lesson, $start, $weekday): void {
         $teacher = new SecHttp($address);
         stab_check($admin->login('rel_admin', $password) && $teacher->login('rel_teacher', $password),
             'administrator and teacher authenticate on the activated UPDATE');
@@ -94,8 +93,11 @@ function rel_check_historical_attendance(PDO $pdo, string $app, string $work, st
         $confirmation = '/admin/attendance_history.php';
         $range = ['classes'=>[1], 'from'=>$start, 'last'=>$lesson];
         $form = $range + ['_csrf'=>$admin->csrf($confirmation.'?'.http_build_query($range)), 'year'=>1,
-            'reviewed'=>'yes', 'kind'=>'both', 'evidence'=>'Synthetic rehearsal register', 'reason'=>'Checked historical lesson',
-            'plan'=>[1=>"1|$weekday|morning|1|"], 'members'=>[1=>"1|$start|$until|Synthetic roster"]];
+            'reviewed'=>'yes', 'kind'=>'both', 'source_type'=>'school', 'source_ref'=>'Synthetic rehearsal register', 'reason_type'=>'activation',
+            'review_data'=>json_encode([1=>[
+                'plan'=>[['assignment'=>'1','day'=>(string)$weekday,'shift'=>'morning','period'=>'1','co'=>'']],
+                'members'=>[['student'=>'1','start'=>$start,'end'=>$lesson]],
+            ]])];
         stab_check($admin->request($confirmation, $form)[0] === 302, 'packaged administrator confirms the historical timetable and roster');
         $slot = (int)$pdo->query('SELECT id FROM attendance_timetable_slots WHERE assignment_id=1')->fetchColumn();
         stab_check($slot > 0, 'synthetic confirmed slot exists');

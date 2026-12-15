@@ -60,19 +60,32 @@ if (historyForm) {
     const saved = draft?.[section.dataset.reviewClass];
     section.querySelector('[data-empty-roster]').checked = saved?.empty === true;
     section.querySelectorAll('[data-review-kind]').forEach(group => {
-      const rows = saved?.[group.dataset.reviewKind];
+      const key = group.dataset.reviewKind;
+      const proposed = [...group.querySelectorAll('[data-key]')];
+      const choose = (row, selected) => {
+        row.querySelector('[data-include]').checked = selected === 'include';
+        row.querySelector('[data-exclude]').checked = selected === 'exclude';
+      };
+      proposed.forEach(row => row.querySelectorAll('input').forEach(input => input.addEventListener('change', () => {
+        if (input.checked) choose(row, input.hasAttribute('data-include') ? 'include' : 'exclude');
+      })));
       const advanced = group.querySelector('[data-advanced]');
       const bulk = group.querySelector('[data-review-all]');
       if (bulk) {
         bulk.hidden = false;
-        bulk.addEventListener('click', () => group.querySelectorAll('[data-include]').forEach(input => { input.checked = true; }));
+        bulk.addEventListener('click', () => proposed.forEach(row => choose(row, 'include')));
       }
       advanced.querySelector('[data-add-row]').addEventListener('click', () => addRow(advanced).querySelector('select').focus());
-      if (Array.isArray(rows)) rows.forEach(row => {
-        const existing = [...group.querySelectorAll('[data-key]')].find(item => item.dataset.key === row?.key &&
-          Object.entries(JSON.parse(item.dataset.reviewValue)).every(([field,value]) => row[field] === value));
-        if (existing) existing.querySelector('[data-include]').checked = true;
-        else if (row && typeof row === 'object') addRow(advanced, row);
+      ['include','exclude'].forEach(decision => {
+        const rows = saved?.[decision === 'include' ? key : `excluded_${key}`];
+        if (!Array.isArray(rows)) return;
+        rows.forEach(row => {
+          if (!row || typeof row !== 'object') return;
+          const existing = proposed.find(item => item.dataset.key === row.key &&
+            Object.entries(JSON.parse(item.dataset.reviewValue)).every(([field,value]) => row[field] === value));
+          if (existing) choose(existing, decision);
+          else if (decision === 'include' || key === 'members') addRow(advanced, {...row, decision});
+        });
       });
     });
   });
@@ -86,13 +99,20 @@ if (historyForm) {
   }, true);
   historyForm.addEventListener('submit', () => {
     const data = Object.fromEntries(classes.map(section => {
-      const result = {plan:[], members:[], empty:section.querySelector('[data-empty-roster]').checked};
+      const result = {plan:[], members:[], excluded_plan:[], excluded_members:[], empty:false};
       section.querySelectorAll('[data-review-kind]:not([hidden])').forEach(group => {
-        result[group.dataset.reviewKind] = [...group.querySelectorAll('[data-review-row]')].flatMap(row => {
+        const key = group.dataset.reviewKind;
+        if (key === 'members') result.empty = section.querySelector('[data-empty-roster]').checked;
+        group.querySelectorAll('[data-review-row]').forEach(row => {
           if (row.dataset.key) {
-            return row.querySelector('[data-include]').checked ? [{...JSON.parse(row.dataset.reviewValue), key:row.dataset.key}] : [];
+            const value = {...JSON.parse(row.dataset.reviewValue), key:row.dataset.key};
+            if (row.querySelector('[data-include]').checked) result[key].push(value);
+            if (row.querySelector('[data-exclude]').checked) result[`excluded_${key}`].push(value);
+          } else {
+            const {decision, ...value} = Object.fromEntries([...row.querySelectorAll('[data-review-field]')]
+              .map(input => [input.dataset.reviewField,input.value]));
+            result[decision === 'exclude' ? `excluded_${key}` : key].push(value);
           }
-          return [Object.fromEntries([...row.querySelectorAll('[data-review-field]')].map(input => [input.dataset.reviewField,input.value]))];
         });
       });
       return [section.dataset.reviewClass,result];

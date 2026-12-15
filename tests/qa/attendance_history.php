@@ -102,9 +102,7 @@ function att_test_request(string $address,PDO $pdo): void
         'authoritative start date is explicitly saved');
     $admin->request($yearRoute,array_replace($yearForm,['starts_on'=>$lesson]));
     stab_check($pdo->query('SELECT starts_on FROM academic_years WHERE id=1')->fetchColumn()===$start,'confirmation can neither silently change nor backfill the year');
-    $plan = ['1'=>"1|$weekday|morning|1|3\n1|$weekday|afternoon|2|3", '2'=>"2|$weekday|morning|2|"];
-    $roster = ['1'=>"1|$start|$until|historic\n2|$start|$after|transfer later\n3|$after|$until|late enrolment",
-        '2'=>"4|$start|$until|historical"];
+    $pdo->exec('UPDATE teaching_schedule SET active=0 WHERE id=20');
     $membership = $pdo->prepare("INSERT INTO student_class_history(student_id,class_id,valid_from,valid_until,source,changed_by)
         VALUES(?,?,?,?,'manual',1)");
     foreach ([[2,1,$start,$after],[2,2,$after,null],[3,1,$after,null]] as $interval) $membership->execute($interval);
@@ -114,29 +112,30 @@ function att_test_request(string $address,PDO $pdo): void
         && str_contains($body,'data-review-kind="plan"') && str_contains($body,'data-review-kind="members"')
         && !str_contains($body,'<textarea'),'range preview supports multiple classes');
     $form=['_csrf'=>$admin->csrf($preview),'year'=>1,'classes'=>[1,2],'from'=>$start,'last'=>$after,
-        'reviewed'=>'yes','kind'=>'both','evidence'=>'Synthetic school register','reason'=>'Reviewed timetable',
-        'plan'=>$plan,'members'=>$roster];
-    $conflicted=$form;
-    $conflicted['members'][1].="\n4|$start|$until|contradictory";
-    $admin->request($confirmation,$conflicted);
-    stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_timetable_ranges')->fetchColumn()===0
-        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_intervals')->fetchColumn()===0,
-        'cross-class roster conflict rolls back the entire bulk confirmation');
+        'reviewed'=>'yes','kind'=>'both','source_type'=>'school','source_ref'=>'Synthetic school register','reason_type'=>'activation'];
     $end = (new DateTimeImmutable($until))->modify('-1 day')->format('Y-m-d');
     $beforeTransfer = (new DateTimeImmutable($after))->modify('-1 day')->format('Y-m-d');
     $row = static fn($student,$begin,$last)=>['student'=>(string)$student,'start'=>$begin,'end'=>$last];
     $slot = static fn($assignment,$shift,$period,$co)=>['assignment'=>(string)$assignment,'day'=>(string)$weekday,
         'shift'=>$shift,'period'=>(string)$period,'co'=>$co];
-    $structured = $form;
-    unset($structured['plan'],$structured['members'],$structured['evidence'],$structured['reason']);
-    $structured['review_data'] = json_encode([
+    $proposed = [
         1=>['plan'=>[$slot(1,'morning',1,'3'),$slot(1,'afternoon',2,'3')],
             'members'=>[$row(1,$start,$end),$row(2,$start,$beforeTransfer),$row(3,$after,$end)]],
-        2=>['plan'=>[$slot(2,'morning',2,'')],'members'=>[$row(4,$start,$end)]],
-    ]);
+        2=>['plan'=>[$slot(2,'morning',2,'')],'members'=>[$row(4,$start,$end),$row(2,$after,$end)]],
+    ];
+    $conflicted = $proposed;
+    $conflicted[2]['members'][] = $row(2,$start,$end);
+    $admin->request($confirmation,$form+['review_data'=>json_encode($conflicted)]);
+    stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_timetable_ranges')->fetchColumn()===0
+        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_ranges')->fetchColumn()===0
+        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_intervals')->fetchColumn()===0,
+        'cross-class roster conflict in the second class rolls back the entire bulk confirmation');
+    $structured = $form+['review_data'=>json_encode($proposed)];
+    foreach ($proposed as &$rosterOnly) $rosterOnly['plan'] = [];
+    unset($rosterOnly);
     $structured['source_type'] = 'review';
     $structured['reason_type'] = 'activation';
-    [$undocumented,$message] = $admin->request($confirmation,array_replace($structured,['kind'=>'roster']));
+    [$undocumented,$message] = $admin->request($confirmation,array_replace($structured,['kind'=>'roster','review_data'=>json_encode($proposed)]));
     stab_check($undocumented === 200 && str_contains($message,'مرجع مدرک')
         && (int)$pdo->query('SELECT COUNT(*) FROM attendance_timetable_ranges')->fetchColumn()===0,
         'structured review alone cannot approve undocumented rows');
@@ -148,7 +147,8 @@ function att_test_request(string $address,PDO $pdo): void
     stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_sessions')->fetchColumn()===0
         && (int)$pdo->query('SELECT COUNT(*) FROM finance_student_charges')->fetchColumn()===0,
         'activation creates neither attendance sessions nor financial charges');
-    $admin->request($confirmation,$form);
+    [$duplicate,$message] = $admin->request($confirmation,$structured);
+    stab_check($duplicate===200 && str_contains($message,'هم‌پوشانی'),'a valid structured request cannot re-confirm the same range');
     stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_ranges')->fetchColumn()===2,
         'overlapping confirmation leaves timetable and roster unchanged');
     $slots=$pdo->query('SELECT id FROM attendance_timetable_slots WHERE assignment_id=1 ORDER BY period_no')->fetchAll(PDO::FETCH_COLUMN);
@@ -218,6 +218,99 @@ function att_test_request(string $address,PDO $pdo): void
     stab_check($code===200 && str_contains($csv,'Hist Subject') && substr_count(trim($csv),"\n")===4,
         'historical CSV contains the same four marked rows');
     stab_check((int)$pdo->query('SELECT COUNT(*) FROM finance_student_charges')->fetchColumn()===0,'historical attendance creates no finance charges');
+    $pdo->exec("INSERT INTO school_classes(id,academic_year_id,grade_id,major_id,name,code) VALUES
+        (3,1,1,1,'Thirty synthetic students','HG3'),(4,1,1,1,'Documented exceptions','HG4'),(5,1,1,1,'Documented empty','HG5');
+        INSERT INTO teaching_assignments(id,class_id,subject_id,teacher_user_id) VALUES(3,3,1,2);
+        INSERT INTO teaching_schedule(assignment_id,weekday,shift,period_no) VALUES
+        (3,$weekday,'afternoon',1),(3,$weekday,'afternoon',3)");
+    $insert=$pdo->prepare("INSERT INTO students(id,student_code,first_name,last_name,class_id,active) VALUES(?,?,'Synthetic','Student',?,1)");
+    $roster=[];
+    foreach (range(101,130) as $student) {
+        $insert->execute([$student,"009$student",3]);
+        $membership->execute([$student,3,$start,null]);
+        $roster[]=$row($student,$start,$end);
+    }
+    $lessons=[$slot(3,'afternoon',1,''),$slot(3,'afternoon',3,'')];
+    $form30=array_replace($form,['classes'=>[3],'source_type'=>'review']);
+    $check30 = static function(array $draft,array $overrides = []) use($admin,$confirmation,$form30): array {
+        return $admin->request($confirmation,array_replace($form30,['review_data'=>json_encode([3=>$draft])],$overrides));
+    };
+    $noRanges=static fn() => (int)$pdo->query('SELECT COUNT(*) FROM attendance_timetable_ranges WHERE class_id=3')->fetchColumn()===0
+        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_ranges WHERE class_id=3')->fetchColumn()===0;
+    $complete=['plan'=>$lessons,'members'=>$roster,'empty'=>false];
+    [$status,$message]=$check30(array_replace($complete,['members'=>array_slice($roster,0,28)]));
+    stab_check($status===200 && str_contains($message,'فهرست کامل نیست') && $noRanges(),
+        '28 of 30 pupils cannot authorize a range, including the timetable written earlier in the transaction');
+    [$status,$message]=$check30(array_replace($complete,['plan'=>[$lessons[0]]]));
+    stab_check($status===200 && str_contains($message,'برنامه کامل نیست') && $noRanges(),'an omitted live lesson prevents authorization');
+    [$status,$message]=$check30(array_replace($complete,['empty'=>true]));
+    stab_check($status===200 && str_contains($message,'با هم سازگار نیستند') && $noRanges(),'empty roster contradicts confirmed membership');
+    [$status,$message]=$check30(array_replace($complete,['members'=>[],'empty'=>true]),['source_type'=>'school']);
+    stab_check($status===200 && str_contains($message,'فهرست کامل نیست') && $noRanges(),
+        'even a documented empty roster cannot silently discard the expected pupils');
+    $tampered=$complete;
+    $tampered['members'][0]['end']=$lesson;
+    [$status,$message]=$check30($tampered);
+    stab_check($status===200 && str_contains($message,'فهرست کامل نیست') && $noRanges(),'partial coverage of one dated membership is also rejected');
+    $tampered=array_replace($complete,['plan'=>[$lessons[0]],'excluded_plan'=>[$lessons[1]]]);
+    [$status,$message]=$check30($tampered);
+    stab_check($status===200 && str_contains($message,'کنارگذاری زنگ') && $noRanges(),'unaudited exclusions cannot replace timetable evidence');
+    $tampered['excluded_plan'][0]['assignment']='1';
+    [$status,$message]=$check30($tampered,['source_type'=>'school']);
+    stab_check($status===200 && str_contains($message,'کنارگذاری زنگ') && $noRanges(),'stale lesson identity cannot exclude a different locked lesson');
+    [$status]=$admin->request($confirmation,$form30+['plan'=>[3=>"3|$weekday|afternoon|1|"],
+        'members'=>[3=>"101|$start|$until|Synthetic roster"]]);
+    stab_check($status===200 && $noRanges(),'legacy direct POST cannot authorize any range');
+    [$status]=$check30($complete,['_csrf'=>'invalid']);
+    stab_check($status===419 && $noRanges(),'structured approval retains CSRF enforcement');
+    $sessionsBefore=(int)$pdo->query('SELECT COUNT(*) FROM attendance_sessions')->fetchColumn();
+    stab_check($check30($complete)[0]===302,'all 30 pupils and both lessons can be approved in bulk');
+    $firstSlot=(int)$pdo->query('SELECT z.id FROM attendance_timetable_slots z JOIN attendance_timetable_ranges r ON r.id=z.range_id
+        WHERE r.class_id=3 AND z.period_no=1')->fetchColumn();
+    [$status,$body]=$teacher->request("/teacher/attendance.php?confirmed_slot=$firstSlot&date=$lesson");
+    preg_match_all('/name="statuses\[(\d+)\]"/',$body,$rendered);
+    $recorded=$pdo->query('SELECT i.student_id FROM attendance_roster_intervals i JOIN attendance_roster_ranges r ON r.id=i.range_id
+        WHERE r.class_id=3 ORDER BY i.student_id')->fetchAll(PDO::FETCH_COLUMN);
+    stab_check($status===200 && array_map('intval',$recorded)===range(101,130)
+        && array_map('intval',array_values(array_unique($rendered[1])))===range(101,130),
+        'database and real teacher attendance form each contain precisely the 30 approved pupils');
+
+    $insert->execute([131,'009131',4]);
+    $insert->execute([132,'009132',4]);
+    $membership->execute([131,4,$start,$lesson]);
+    $membership->execute([131,4,$after,null]);
+    $rosterForm=array_replace($form,['classes'=>[4],'kind'=>'roster']);
+    $exceptions=['members'=>[$row(131,$start,$date->modify('-1 day')->format('Y-m-d')),$row(131,$after,$end)],
+        'excluded_members'=>[$row(132,$start,$end)]];
+    $evidencePost=$rosterForm+['review_data'=>json_encode([4=>$exceptions])];
+    [$status,$message]=$admin->request($confirmation,array_replace($evidencePost,['source_type'=>'review']));
+    stab_check($status===200 && str_contains($message,'کنارگذاری هنرجو'),'a pupil exclusion requires documentary evidence');
+    stab_check($admin->request($confirmation,$evidencePost)[0]===302,'dated inactivity gap and documented pupil exclusion remain supported');
+    $rows=$pdo->query('SELECT i.student_id,i.valid_from,i.valid_until FROM attendance_roster_intervals i
+        JOIN attendance_roster_ranges r ON r.id=i.range_id WHERE r.class_id=4 ORDER BY i.valid_from')->fetchAll(PDO::FETCH_NUM);
+    stab_check(array_map(static fn(array $r)=>[(int)$r[0],$r[1],$r[2]],$rows)===[[131,$start,$lesson],[131,$after,$until]]
+        && str_contains($pdo->query('SELECT change_reason FROM attendance_roster_ranges WHERE class_id=4')->fetchColumn(),'SHA-256'),
+        'stored membership preserves the dated gap and the range retains an exclusion receipt');
+    $pdo->exec("INSERT INTO teaching_assignments(id,class_id,subject_id,teacher_user_id) VALUES(4,4,1,3);
+        INSERT INTO teaching_schedule(assignment_id,weekday,shift,period_no) VALUES
+        (4,$weekday,'afternoon',1),(4,$weekday,'afternoon',3)");
+    $planForm=array_replace($rosterForm,['kind'=>'timetable']);
+    $documentedPlan=[4=>['plan'=>[$slot(4,'afternoon',1,'')],'excluded_plan'=>[$slot(4,'afternoon',3,'')]]];
+    stab_check($admin->request($confirmation,$planForm+['review_data'=>json_encode($documentedPlan)])[0]===302
+        && $pdo->query('SELECT z.period_no FROM attendance_timetable_slots z JOIN attendance_timetable_ranges r ON r.id=z.range_id
+            WHERE r.class_id=4')->fetchAll(PDO::FETCH_COLUMN)===[1]
+        && str_contains($pdo->query('SELECT change_reason FROM attendance_timetable_ranges WHERE class_id=4')->fetchColumn(),'SHA-256'),
+        'documented timetable exclusion preserves the confirmed lesson and an audit receipt');
+    $insert->execute([133,'009133',5]);
+    $membership->execute([133,5,$until,null]);
+    $emptyForm=array_replace($rosterForm,['classes'=>[5]]);
+    stab_check($admin->request($confirmation,$emptyForm+['review_data'=>json_encode([5=>['empty'=>true]])])[0]===302
+        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_ranges WHERE class_id=5')->fetchColumn()===1
+        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_intervals i JOIN attendance_roster_ranges r ON r.id=i.range_id
+            WHERE r.class_id=5')->fetchColumn()===0,'a documented empty roster before the first dated enrolment remains supported');
+    stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_sessions')->fetchColumn()===$sessionsBefore
+        && (int)$pdo->query('SELECT COUNT(*) FROM finance_student_charges')->fetchColumn()===0,
+        'completeness checks and successful activation create neither sessions nor charges');
 }
 
 $config = getenv('STAB001_TEST_CONFIG');

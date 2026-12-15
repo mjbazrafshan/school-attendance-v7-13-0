@@ -670,7 +670,8 @@ body,button,input,select,textarea{font-family:'Vazirmatn Self',Tahoma,'Segoe UI'
 .history-date{white-space:nowrap;display:inline-block}
 .history-review h3{margin:16px 0 8px}
 .history-review table{width:100%;table-layout:fixed;margin:8px 0}
-.history-table th:first-child{width:4.7rem}
+.history-table th:first-child{width:7rem}
+.history-table .history-choice{margin-block:0 .35rem;gap:.3rem;inline-size:max-content;max-inline-size:100%}
 .history-table th,.history-table td{white-space:normal;overflow-wrap:anywhere;vertical-align:top}
 .history-table small{display:block;color:var(--muted);margin-block-start:3px}
 .history-advanced{padding:10px;border:1px solid var(--border);border-radius:9px;margin:12px 0}
@@ -681,6 +682,6 @@ body,button,input,select,textarea{font-family:'Vazirmatn Self',Tahoma,'Segoe UI'
 .history-activation .btn{white-space:normal;text-align:center}
 @media(max-width:600px){
  .history-controls,.history-class-list{grid-template-columns:minmax(0,1fr)}
- .history-table th:first-child{width:3.2rem}
+ .history-table th:first-child{width:5.7rem}
  .history-table th,.history-table td{padding:7px 4px}
 }

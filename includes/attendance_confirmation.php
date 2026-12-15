@@ -12,17 +12,7 @@ function attendance_confirmation_dates(PDO $pdo, string $from, string $last): ar
     return [(int)$year['id'],(new DateTimeImmutable($last))->modify('+1 day')->format('Y-m-d')];
 }
 
-function attendance_confirmation_lines(string $text, callable $parse): array
-{
-    $rows = [];
-    foreach (preg_split('/\R/u',trim($text)) ?: [] as $line) {
-        if (trim($line) !== '') $rows[] = $parse(array_map('trim',explode('|',$line)));
-    }
-    return $rows;
-}
-
-/** Only an administrator-reviewed, complete roster can fill gaps in dated activity evidence. */
-function attendance_confirm_ranges(PDO $pdo, array $classes, string $from, string $last, string $kind, string $evidence, string $reason, int $actor): void
+function attendance_confirm_ranges(PDO $pdo, array $classes, string $from, string $last, string $kind, string $evidence, string $reason, int $actor, bool $documented): void
 {
     if (!$classes || !in_array($kind,['both','timetable','roster'],true) || $evidence === '' || $reason === '') {
         throw new AttendanceHistoryError('کلاس، نوع تأیید، مرجع شواهد و دلیل لازم‌اند.');
@@ -30,9 +20,10 @@ function attendance_confirm_ranges(PDO $pdo, array $classes, string $from, strin
     [$year,$until] = attendance_confirmation_dates($pdo,$from,$last);
     ksort($classes,SORT_NUMERIC);
     // Bulk approval serializes across classes in the same year, including shared teachers and pupils.
-    $q = $pdo->prepare('SELECT id FROM academic_years WHERE id=? AND is_current=1 FOR UPDATE');
+    $q = $pdo->prepare('SELECT id,starts_on FROM academic_years WHERE id=? AND is_current=1 FOR UPDATE');
     $q->execute([$year]);
-    if (!$q->fetchColumn() || attendance_confirmation_dates($pdo,$from,$last)!==[$year,$until]) {
+    $lockedYear = $q->fetch() ?: null;
+    if (!attendance_history_in_year($lockedYear,$from) || !attendance_history_in_year($lockedYear,$last)) {
         throw new AttendanceHistoryError('سال جاری تغییر کرده است.');
     }
     foreach ($classes as $class=>$input) {
@@ -41,29 +32,26 @@ function attendance_confirm_ranges(PDO $pdo, array $classes, string $from, strin
             FROM school_classes c JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id WHERE c.id=?');
         $q->execute([$class]);
         $label = school_class_label($q->fetch());
-        if ($kind !== 'roster') attendance_confirm_timetable($pdo,(int)$class,$year,$label,$from,$until,$evidence,$reason,$actor,$input['plan']);
-        if ($kind !== 'timetable') attendance_confirm_roster($pdo,(int)$class,$year,$from,$until,$evidence,$reason,$actor,$input['members']);
+        if ($kind !== 'roster') {
+            [$rows,$excluded] = attendance_confirmation_timetable_rows($input,
+                attendance_confirmation_plan($pdo,(int)$class,$from,$until,true),$from,$until,$documented);
+            attendance_confirm_timetable($pdo,(int)$class,$year,$label,$from,$until,$evidence,
+                attendance_confirmation_audit_reason($reason,$excluded),$actor,$rows);
+        }
+        if ($kind !== 'timetable') {
+            [$rows,$excluded] = attendance_confirmation_roster_rows($input,
+                attendance_confirmation_people($pdo,(int)$class,$lockedYear['starts_on'],$from,$until,true),$from,$until,$documented,$reason);
+            attendance_confirm_roster($pdo,(int)$class,$year,$from,$until,$evidence,
+                attendance_confirmation_audit_reason($reason,$excluded,$input['empty'] ?? false),$actor,$rows);
+        }
     }
 }
 
-function attendance_confirm_timetable(PDO $pdo, int $class, int $year, string $label, string $from, string $until, string $evidence, string $reason, int $actor, string $plan): void
+function attendance_confirm_timetable(PDO $pdo, int $class, int $year, string $label, string $from, string $until, string $evidence, string $reason, int $actor, array $rows): void
 {
     $q = $pdo->prepare('SELECT id FROM attendance_timetable_ranges WHERE class_id=? AND valid_from<? AND valid_until>? LIMIT 1 FOR UPDATE');
     $q->execute([$class,$until,$from]);
     if ($q->fetchColumn()) throw new AttendanceHistoryError('بازهٔ برنامه با تأیید قبلی هم‌پوشانی دارد.');
-    $rows = attendance_confirmation_lines($plan,static function(array $parts): array {
-        if (count($parts)!==5 || !ctype_digit($parts[0]) || !ctype_digit($parts[1]) || !ctype_digit($parts[3])
-            || ($parts[4]!=='' && !ctype_digit($parts[4]))) {
-            throw new AttendanceHistoryError('ساختار ردیف برنامه معتبر نیست.');
-        }
-        try {
-            validate_school_slot((int)$parts[1],$parts[2],(int)$parts[3]);
-        } catch (RuntimeException) {
-            throw new AttendanceHistoryError('روز، شیفت یا شماره زنگ معتبر نیست.');
-        }
-        return [(int)$parts[0],(int)$parts[1],$parts[2],(int)$parts[3],$parts[4]!=='' ? (int)$parts[4] : null];
-    });
-    if (!$rows) throw new AttendanceHistoryError('حداقل یک زنگ بررسی‌شده لازم است.');
     $q = $pdo->prepare('INSERT INTO attendance_timetable_ranges(class_id,academic_year_id,class_label,valid_from,valid_until,evidence_ref,change_reason,confirmed_by)
         VALUES(?,?,?,?,?,?,?,?)');
     $q->execute([$class,$year,$label,$from,$until,$evidence,$reason,$actor]);
@@ -72,7 +60,7 @@ function attendance_confirm_timetable(PDO $pdo, int $class, int $year, string $l
         FROM teaching_assignments a JOIN subjects s ON s.id=a.subject_id JOIN users u ON u.id=a.teacher_user_id AND u.role='teacher'
         WHERE a.id=? AND a.class_id=? FOR UPDATE");
     $teacher = $pdo->prepare("SELECT id FROM users WHERE id=? AND role='teacher' FOR UPDATE");
-    $source = $pdo->prepare('SELECT id FROM teaching_schedule WHERE assignment_id=? AND weekday=? AND shift=? AND period_no=?');
+    $source = $pdo->prepare('SELECT id FROM teaching_schedule WHERE assignment_id=? AND weekday=? AND shift=? AND period_no=? FOR UPDATE');
     $conflict = $pdo->prepare('SELECT z.id FROM attendance_timetable_slots z
         JOIN attendance_timetable_ranges r ON r.id=z.range_id
         WHERE r.valid_from<? AND r.valid_until>? AND z.weekday=? AND z.shift=? AND z.period_no=?
@@ -106,18 +94,11 @@ function attendance_confirm_timetable(PDO $pdo, int $class, int $year, string $l
     }
 }
 
-function attendance_confirm_roster(PDO $pdo, int $class, int $year, string $from, string $until, string $evidence, string $reason, int $actor, string $members): void
+function attendance_confirm_roster(PDO $pdo, int $class, int $year, string $from, string $until, string $evidence, string $reason, int $actor, array $rows): void
 {
     $q = $pdo->prepare('SELECT id FROM attendance_roster_ranges WHERE class_id=? AND valid_from<? AND valid_until>? LIMIT 1 FOR UPDATE');
     $q->execute([$class,$until,$from]);
     if ($q->fetchColumn()) throw new AttendanceHistoryError('بازهٔ فهرست با تأیید قبلی هم‌پوشانی دارد.');
-    $rows = attendance_confirmation_lines($members,static function(array $parts) use($from,$until): array {
-        $begin = attendance_history_date($parts[1] ?? null);
-        $end = attendance_history_date($parts[2] ?? null);
-        if (count($parts)!==4 || !ctype_digit($parts[0]) || !$begin || !$end || $begin<$from || $end>$until || $begin>=$end
-            || mb_strlen($parts[3])>250) throw new AttendanceHistoryError('ردیف عضویت یا تاریخ‌های آن معتبر نیست.');
-        return [(int)$parts[0],$begin,$end,$parts[3] ?: null];
-    });
     $q = $pdo->prepare('INSERT INTO attendance_roster_ranges(class_id,academic_year_id,valid_from,valid_until,evidence_ref,change_reason,confirmed_by)
         VALUES(?,?,?,?,?,?,?)');
     $q->execute([$class,$year,$from,$until,$evidence,$reason,$actor]);
@@ -159,71 +140,223 @@ function attendance_confirm_cancel(PDO $pdo, int $slot, string $date, string $re
         ->execute([$slot,$date,$reason,$evidence,$actor]);
 }
 
-/** Adapt the reviewed table rows to the existing audited range writer. */
-function attendance_confirmation_form(PDO $pdo, array $selected, mixed $raw, string $kind, string $source, string $ref, string $reason): array
+/** The preview and the locked write use the same set of proposed lessons and pupils. */
+function attendance_confirmation_plan(PDO $pdo, int $class, string $from, string $until, bool $lock = false): array
+{
+    $q = $pdo->prepare("SELECT t.weekday,t.shift,t.period_no,a.id,a.co_teacher_user_id,s.title,
+            CONCAT_WS(' ',u.first_name,u.last_name) teacher,CONCAT_WS(' ',co.first_name,co.last_name) co_teacher
+        FROM teaching_schedule t JOIN teaching_assignments a ON a.id=t.assignment_id
+        JOIN subjects s ON s.id=a.subject_id JOIN users u ON u.id=a.teacher_user_id
+        LEFT JOIN users co ON co.id=a.co_teacher_user_id
+        WHERE a.class_id=? AND a.active=1 AND t.active=1 ORDER BY t.weekday,t.shift,t.period_no,a.id"
+        .($lock ? ' FOR UPDATE' : ''));
+    $q->execute([$class]);
+    return array_values(array_filter($q->fetchAll(),static fn(array $slot): bool =>
+        attendance_confirmation_has_day((int)$slot['weekday'],$from,$until)));
+}
+
+function attendance_confirmation_has_day(int $day, string $from, string $until): bool
+{
+    $offset = ($day-attendance_history_day($from)+7)%7;
+    return (new DateTimeImmutable($from))->modify("+$offset days")->format('Y-m-d') < $until;
+}
+
+function attendance_confirmation_people(PDO $pdo, int $class, string $yearStart, string $from, string $until, bool $lock = false): array
+{
+    // Lock the class/date range in the evidence index and current pupil rows separately.
+    $suffix = $lock ? ' FOR UPDATE' : '';
+    $q = $pdo->prepare('SELECT s.id,s.first_name,s.last_name,s.student_code,h.valid_from,h.valid_until
+        FROM student_class_history h FORCE INDEX (idx_class_history_dates) JOIN students s ON s.id=h.student_id
+        WHERE h.class_id=? AND h.valid_from<? AND (h.valid_until IS NULL OR h.valid_until>?)'.$suffix);
+    $q->execute([$class,attendance_history_year_end($yearStart),$yearStart]);
+    $history = $q->fetchAll();
+    $known = array_column($history,null,'id');
+    $dated = array_filter($history,static fn(array $p): bool =>
+        $p['valid_from']<$until && ($p['valid_until']===null || $p['valid_until']>$from));
+    $datedInRange = array_column($dated,null,'id');
+    $q = $pdo->prepare('SELECT id,first_name,last_name,student_code,NULL valid_from,NULL valid_until
+        FROM students WHERE class_id=?'.$suffix);
+    $q->execute([$class]);
+    $current = array_diff_key(array_column($q->fetchAll(),null,'id'),$datedInRange);
+    foreach ($current as $id=>&$person) $person['dated_outside_range'] = isset($known[$id]);
+    unset($person);
+    $people = array_merge($dated,array_values($current));
+    usort($people,static fn(array $a,array $b) =>
+        [$a['last_name'],$a['first_name'],$a['id'],$a['valid_from']] <=> [$b['last_name'],$b['first_name'],$b['id'],$b['valid_from']]);
+    return $people;
+}
+
+function attendance_confirmation_id(mixed $value): bool
+{
+    return is_string($value) && ctype_digit($value) && (int)$value>0 && (string)(int)$value===$value;
+}
+
+function attendance_confirmation_form(array $selected, mixed $raw, string $kind, string $source, string $ref, string $reason): array
 {
     $sources = ['review'=>'بازبینی مدیر بر پایهٔ سوابق سامانه','school'=>'مدارک مدرسه','register'=>'دفتر کلاس'];
     $reasons = ['activation'=>'فعال‌سازی ثبت گذشته','change'=>'تغییر برنامه یا فهرست','missing'=>'تکمیل سوابق بررسی‌شده'];
-    if (!is_string($raw) || strlen($raw)>500000 || !isset($sources[$source],$reasons[$reason])
+    if (!$selected || !is_string($raw) || strlen($raw)>500000 || !isset($sources[$source],$reasons[$reason])
         || ($source!=='review' && $ref==='') || !in_array($kind,['both','timetable','roster'],true)) {
-        throw new AttendanceHistoryError('منبع، دلیل و ردیف‌های بررسی‌شده را کامل کنید.');
+        throw new AttendanceHistoryError('منبع، دلیل و ردیف‌های بررسی‌شده را کامل کنید. از فرم پیش‌نمایش استفاده کنید.');
     }
     $draft = json_decode($raw,true,32);
     if (!is_array($draft) || array_diff_key($selected,$draft) || array_diff_key($draft,$selected)) {
         throw new AttendanceHistoryError('کلاس‌های فرم با پیش‌نمایش یکسان نیستند. دوباره پیش‌نمایش بگیرید.');
     }
-    $knownSlot = $pdo->prepare('SELECT 1 FROM teaching_schedule t JOIN teaching_assignments a ON a.id=t.assignment_id
-        WHERE a.class_id=? AND a.active=1 AND t.active=1 AND a.id=? AND t.weekday=? AND t.shift=? AND t.period_no=?
-            AND (a.co_teacher_user_id <=> ?)');
-    $knownMember = $pdo->prepare('SELECT 1 FROM student_class_history WHERE class_id=? AND student_id=?
-        AND valid_from<=? AND (valid_until IS NULL OR valid_until>=?) LIMIT 1');
-    $id = static fn($value): bool => is_string($value) && strlen($value)<=19 && ctype_digit($value) && (int)$value>0;
-    $inputs = [];
-    foreach ($selected as $class=>$unused) {
-        $data = $draft[$class];
-        $plan = $data['plan'] ?? null;
-        $members = $data['members'] ?? null;
-        if (!is_array($plan) || !is_array($members) || count($plan)>36 || count($members)>2500) {
-            throw new AttendanceHistoryError('ردیف‌های برنامه یا فهرست کامل نیستند.');
+    foreach ($draft as $data) {
+        if (!is_array($data) || !is_bool($data['empty'] ?? false)) {
+            throw new AttendanceHistoryError('ردیف‌های برنامه یا فهرست معتبر نیستند.');
         }
-        $planLines = $memberLines = [];
-        if ($kind!=='roster') foreach ($plan as $row) {
-            $assignment = $row['assignment'] ?? null;
-            $day = $row['day'] ?? null;
-            $shift = $row['shift'] ?? null;
-            $period = $row['period'] ?? null;
-            $co = $row['co'] ?? null;
-            if (!$id($assignment) || !is_string($day) || !isset(school_week_days()[$day])
-                || !is_string($shift) || !is_string($period) || !isset(school_shifts()[$shift]['periods'][$period])
-                || ($co!=='' && !$id($co))) throw new AttendanceHistoryError('درس، روز، شیفت و زنگ هر ردیف برنامه را کامل کنید.');
-            if ($source==='review') {
-                $knownSlot->execute([$class,$assignment,$day,$shift,$period,$co==='' ? null : $co]);
-                if (!$knownSlot->fetchColumn()) throw new AttendanceHistoryError('برای زنگی که با برنامهٔ موجود فرق دارد، مدرک مدرسه یا دفتر کلاس را به‌عنوان منبع وارد کنید.');
-            }
-            $planLines[] = implode('|',[$assignment,$day,$shift,$period,$co]);
-        }
-        if ($kind!=='timetable') {
-            if (!$members && (($data['empty'] ?? false)!==true || $source==='review')) {
-                throw new AttendanceHistoryError('فهرست بررسی‌شده را انتخاب کنید. فهرست خالی به تأیید صریح و مدرک نیاز دارد.');
-            }
-            foreach ($members as $row) {
-                $student = $row['student'] ?? null;
-                $begin = attendance_history_date($row['start'] ?? null);
-                $last = attendance_history_date($row['end'] ?? null);
-                if (!$id($student) || !$begin || !$last || $last<$begin) {
-                    throw new AttendanceHistoryError('نام هنرجو و ابتدا و انتهای هر بازهٔ عضویت را کامل کنید.');
-                }
-                $end = (new DateTimeImmutable($last))->modify('+1 day')->format('Y-m-d');
-                if ($source==='review') {
-                    $knownMember->execute([$class,$student,$begin,$end]);
-                    if (!$knownMember->fetchColumn()) throw new AttendanceHistoryError('برای عضویت بدون سابقهٔ تاریخ‌دار یا با تاریخ متفاوت، مرجع مدرک را وارد کنید.');
-                }
-                $memberLines[] = implode('|',[$student,$begin,$end,$reasons[$reason]]);
+        foreach (['plan'=>36,'members'=>2500,'excluded_plan'=>36,'excluded_members'=>2500] as $key=>$limit) {
+            $rows = $data[$key] ?? [];
+            if (!is_array($rows) || !array_is_list($rows) || count($rows)>$limit) {
+                throw new AttendanceHistoryError('تعداد یا ساختار ردیف‌های برنامه یا فهرست معتبر نیست.');
             }
         }
-        $inputs[$class] = ['plan'=>implode("\n",$planLines),'members'=>implode("\n",$memberLines)];
+        if (!empty($data['empty']) && !empty($data['members'])) {
+            throw new AttendanceHistoryError('فهرست خالی و عضویت در همان فرم با هم سازگار نیستند.');
+        }
+        if (($kind==='roster' && (!empty($data['plan']) || !empty($data['excluded_plan'])))
+            || ($kind==='timetable' && (!empty($data['members']) || !empty($data['excluded_members']) || !empty($data['empty'])))) {
+            throw new AttendanceHistoryError('ردیف‌ها با دامنهٔ تأیید انتخاب‌شده سازگار نیستند.');
+        }
     }
     $evidence = $sources[$source].($ref!=='' ? ' · '.$ref : '');
     if (mb_strlen($evidence)>250) throw new AttendanceHistoryError('عنوان مدرک کوتاه‌تر وارد کنید.');
-    return [$inputs,$evidence,$reasons[$reason]];
+    return [$draft,$evidence,$reasons[$reason]];
+}
+
+function attendance_confirmation_bell(array $row): string
+{
+    $day = $row['day'] ?? null;
+    $shift = $row['shift'] ?? null;
+    $period = $row['period'] ?? null;
+    if (!is_string($day) || !isset(school_week_days()[$day]) || !is_string($shift)
+        || !is_string($period) || !isset(school_shifts()[$shift]['periods'][$period])) {
+        throw new AttendanceHistoryError('روز، شیفت و زنگ هر ردیف برنامه را کامل کنید.');
+    }
+    return "$day/$shift/$period";
+}
+
+function attendance_confirmation_timetable_rows(array $input, array $proposed, string $from, string $until, bool $documented): array
+{
+    $expected = [];
+    foreach ($proposed as $slot) {
+        $key = $slot['weekday'].'/'.$slot['shift'].'/'.$slot['period_no'];
+        $expected[$key][] = [(int)$slot['id'],$slot['co_teacher_user_id']===null ? null : (int)$slot['co_teacher_user_id']];
+    }
+    $confirmed = $excluded = [];
+    foreach ($input['plan'] ?? [] as $row) {
+        if (!is_array($row)) throw new AttendanceHistoryError('ردیف برنامه معتبر نیست.');
+        $key = attendance_confirmation_bell($row);
+        $id = $row['assignment'] ?? null;
+        $co = $row['co'] ?? null;
+        if (!attendance_confirmation_id($id) || ($co!=='' && !attendance_confirmation_id($co))
+            || isset($confirmed[$key]) || !attendance_confirmation_has_day((int)$row['day'],$from,$until)) {
+            throw new AttendanceHistoryError('درس، هم‌دبیر یا زنگ تکراری یا خارج از بازه است.');
+        }
+        $co = $co==='' ? null : (int)$co;
+        if (!$documented && ($expected[$key] ?? [])!==[[(int)$id,$co]]) {
+            throw new AttendanceHistoryError('برای تغییر زنگ، مرجع مدرک مدرسه یا دفتر کلاس لازم است.');
+        }
+        $confirmed[$key] = [(int)$id,(int)$row['day'],$row['shift'],(int)$row['period'],$co];
+    }
+    foreach ($input['excluded_plan'] ?? [] as $row) {
+        if (!is_array($row)) throw new AttendanceHistoryError('ردیف برنامه معتبر نیست.');
+        $key = attendance_confirmation_bell($row);
+        $id = $row['assignment'] ?? null;
+        $co = $row['co'] ?? null;
+        if (!$documented || !attendance_confirmation_id($id) || ($co!=='' && !attendance_confirmation_id($co))
+            || ($expected[$key] ?? [])!==[[(int)$id,$co==='' ? null : (int)$co]]
+            || isset($excluded[$key]) || isset($confirmed[$key])) {
+            throw new AttendanceHistoryError('کنارگذاری زنگ به مرجع مدرک و زنگ پیشنهادی بدون تداخل نیاز دارد.');
+        }
+        $excluded[$key] = true;
+    }
+    if (array_diff_key($expected,$confirmed,$excluded)) {
+        throw new AttendanceHistoryError('برنامه کامل نیست. هر زنگ پیشنهادی را تأیید، جایگزین یا با مدرک کنارگذاری کنید.');
+    }
+    if (!$confirmed && !$excluded) throw new AttendanceHistoryError('حداقل یک زنگ بررسی‌شده لازم است.');
+    return [array_values($confirmed),array_keys($excluded)];
+}
+
+/** Check coverage of a half-open interval using sorted, possibly adjacent intervals. */
+function attendance_confirmation_covers(array $intervals, string $from, string $until): bool
+{
+    foreach ($intervals as [$begin,$end]) {
+        if ($begin>$from) break;
+        $from = max($from,$end);
+        if ($from >= $until) return true;
+    }
+    return false;
+}
+
+function attendance_confirmation_roster_rows(array $input, array $people, string $from, string $until, bool $documented, string $reason): array
+{
+    $expected = $dated = [];
+    foreach ($people as $person) {
+        if ($person['dated_outside_range'] ?? false) continue;
+        $interval = [max($from,$person['valid_from'] ?? $from),min($until,$person['valid_until'] ?? $until)];
+        $expected[$person['id']][] = $interval;
+        if ($person['valid_from']!==null) $dated[$person['id']][] = $interval;
+    }
+    foreach ($expected as &$intervals) sort($intervals);
+    unset($intervals);
+    foreach ($dated as &$intervals) sort($intervals);
+    unset($intervals);
+    $confirmed = $excluded = $resolved = [];
+    $empty = $input['empty'] ?? false;
+    if (empty($input['members']) && (!$empty || !$documented)) {
+        throw new AttendanceHistoryError('فهرست خالی به تأیید صریح و مرجع مدرک نیاز دارد.');
+    }
+    foreach (['members','excluded_members'] as $type) {
+        foreach ($input[$type] ?? [] as $row) {
+            if (!is_array($row)) throw new AttendanceHistoryError('ردیف فهرست معتبر نیست.');
+            $id = $row['student'] ?? null;
+            $begin = attendance_history_date($row['start'] ?? null);
+            $last = attendance_history_date($row['end'] ?? null);
+            if (!attendance_confirmation_id($id) || !$begin || !$last || $begin<$from || $last>=$until || $last<$begin) {
+                throw new AttendanceHistoryError('هنرجو و ابتدا و انتهای هر بازهٔ عضویت را در محدودهٔ انتخابی وارد کنید.');
+            }
+            $end = (new DateTimeImmutable($last))->modify('+1 day')->format('Y-m-d');
+            if ($type==='excluded_members') {
+                if (!$documented || !attendance_confirmation_covers($expected[$id] ?? [],$begin,$end)) {
+                    throw new AttendanceHistoryError('کنارگذاری هنرجو به مرجع مدرک و بازهٔ پیشنهادی مرتبط نیاز دارد.');
+                }
+                $excluded[] = [(int)$id,$begin,$end];
+            } else {
+                if (!$documented && !attendance_confirmation_covers($dated[$id] ?? [],$begin,$end)) {
+                    throw new AttendanceHistoryError('برای عضویت بدون سابقهٔ تاریخ‌دار یا با تاریخ متفاوت، مرجع مدرک را وارد کنید.');
+                }
+                $confirmed[] = [(int)$id,$begin,$end,$reason];
+            }
+            $resolved[$id][] = [$begin,$end];
+        }
+    }
+    foreach ($resolved as &$intervals) {
+        sort($intervals);
+        $previousEnd = $from;
+        foreach ($intervals as [$begin,$end]) {
+            if ($begin<$previousEnd) throw new AttendanceHistoryError('بازه‌های عضویت یا کنارگذاری یک هنرجو هم‌پوشانی دارند.');
+            $previousEnd = $end;
+        }
+    }
+    unset($intervals);
+    foreach ($expected as $id=>$intervals) {
+        foreach ($intervals as [$begin,$end]) {
+            if (!attendance_confirmation_covers($resolved[$id] ?? [],$begin,$end)) {
+                throw new AttendanceHistoryError('فهرست کامل نیست. عضویت یا کنارگذاری مستند همهٔ هنرجویان و بازه‌های پیشنهادی را مشخص کنید.');
+            }
+        }
+    }
+    return [$confirmed,$excluded];
+}
+
+function attendance_confirmation_audit_reason(string $reason, array $excluded, bool $empty = false): string
+{
+    if ($empty) $reason .= ' · فهرست خالی تأیید شد';
+    if (!$excluded) return $reason;
+    sort($excluded);
+    // Keep an immutable receipt; the referenced school record holds the individual decisions.
+    return $reason.' · کنارگذاری مستند: '.count($excluded).' · SHA-256 '.hash('sha256',json_encode($excluded,JSON_THROW_ON_ERROR));
 }

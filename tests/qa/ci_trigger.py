@@ -22,7 +22,10 @@ def main():
     recovery = "fix/backup-recovery-a7"
     finance = "fix/finance-integrity-a8"
     release = "release/v7.12.0-a9"
+    attendance_ux = "fix/att-ux-001"
     scenarios = [
+        ("push", attendance_ux, True, "push to the attendance UX review branch"),
+        ("pull_request", attendance_ux, False, "unapproved PR base remains excluded"),
         ("push", release, True, "push to the release assessment branch"),
         ("pull_request", finance, True, "PR targeting the accepted finance baseline"),
         ("pull_request", release, False, "PR targeting the release assessment branch"),
@@ -45,7 +48,7 @@ def main():
     for event, ref, expected, description in scenarios:
         if (ref in branches.get(event, set())) != expected:
             raise SystemExit(f"FAIL: {description}")
-    approved = {"push": {prior, base, security, work, recovery, finance, release}, "pull_request": {base, security, work, recovery, finance}}
+    approved = {"push": {prior, base, security, work, recovery, finance, release, attendance_ux}, "pull_request": {base, security, work, recovery, finance}}
     if branches != approved:
         raise SystemExit("FAIL: unexpected branch allowlist entries")
     if not re.search(r"^  workflow_dispatch:\s*$", events, re.MULTILINE):
@@ -56,7 +59,7 @@ def main():
     group = next(line for line in workflow.splitlines() if line.startswith("  group: qa-"))
     if not all(token in group for token in ("github.event_name", "github.ref", "github.run_id")):
         raise SystemExit("FAIL: concurrency must distinguish event, ref, and manual run")
-    print("PASS: eighteen branch/event cases, manual dispatch, and concurrency key")
+    print(f"PASS: {len(scenarios)} branch/event cases, manual dispatch, and concurrency key")
 
 
 if __name__ == "__main__":
