@@ -46,7 +46,8 @@ try {
         $route = 'teacher/attendance.php?confirmed_slot='.$slotId.'&date='.rawurlencode($date);
         $students = attendance_history_roster($pdo,(int)$assignment['class_id'],$date);
         if ($assignment['cancelled']) $guidance = 'این زنگ با تأیید مدیر لغو شده است.';
-        elseif (!$students) $guidance = 'فهرست معتبر این تاریخ آماده نیست. مدیر باید شواهد عضویت و فعالیت را بررسی کند.';
+        elseif ($students===null) $guidance = 'نیازمند بررسی فهرست. تا تطبیق مدارک توسط مدیر، ثبت و اصلاح این تاریخ ممکن نیست.';
+        elseif (!$students) $guidance = 'فهرست تأییدشده در این تاریخ هنرجویی ندارد. ثبت حضور و غیاب ممکن نیست.';
     } else {
         $q = $pdo->prepare("SELECT ta.id assignment_id,ta.class_id,c.name class_name,c.code class_code,
             g.name grade_name,m.title major_title,ay.id year_id,ay.name year_name,s.title subject_title
@@ -121,8 +122,10 @@ if (is_post()) {
             if (!$context || $context['cancelled'] || !attendance_slot_editable($restrict,(int)$context['weekday'],attendance_history_day($date))) {
                 throw new AttendanceHistoryError('زنگ تاریخی، مجوز یا تاریخ برگزاری معتبر نیست.');
             }
-            $roster = attendance_history_roster($pdo,(int)$context['class_id'],$date);
-            $rosterIds = array_map('intval',array_column($roster ?? [],'id'));
+            $roster = attendance_history_roster($pdo,(int)$context['class_id'],$date,true);
+            if ($roster===null) throw new AttendanceHistoryError('نیازمند بررسی فهرست. ثبت یا اصلاح برای این تاریخ مجاز نیست.');
+            if (!$roster) throw new AttendanceHistoryError('فهرست تأییدشده در این تاریخ هنرجویی ندارد.');
+            $rosterIds = array_map('intval',array_column($roster,'id'));
         } else {
             $q = $pdo->prepare("SELECT ts.id schedule_id,ts.weekday,ts.shift,ts.period_no,ta.id assignment_id,ta.class_id
                 FROM teaching_schedule ts JOIN teaching_assignments ta ON ta.id=ts.assignment_id
@@ -213,7 +216,7 @@ require __DIR__ . '/../includes/header.php';
         <span class="badge <?= $sessionId ? 'success' : '' ?>"><?= $sessionId ? 'حضور و غیاب ثبت شده' : 'ثبت حضور و غیاب' ?></span>
     </div>
     <div class="report-summary attendance-overview-stats">
-        <div class="summary-pill">تعداد دانش‌آموز <strong><?= persian_digits((string)count($students)) ?></strong></div>
+        <div class="summary-pill">تعداد دانش‌آموز <strong><?= $students===null ? 'نیازمند بررسی' : persian_digits((string)count($students)) ?></strong></div>
         <div class="summary-pill">تاریخ جلسه <strong><?= e(jalali_date_display($date)) ?></strong></div>
         <div class="summary-pill">زنگ برنامه <strong><?= e(session_period_label($sessionNo)) ?></strong></div>
     </div>
@@ -227,7 +230,9 @@ require __DIR__ . '/../includes/header.php';
         <span class="badge <?= $readOnly ? '' : ($sessionId ? 'success' : '') ?>"><?= $readOnly ? 'فقط مشاهده' : ($sessionId ? 'اطلاعات جلسه قابل اصلاح است' : 'آماده ثبت') ?></span>
     </div>
     <div class="note">برای هر دانش‌آموز «حاضر»، «غایب» یا «تأخیر» را تعیین کنید. وضعیت جلسه فقط برای تاریخ و زنگ نمایش‌داده‌شده ذخیره می‌شود.</div>
-    <?php if (!$students): ?>
+    <?php if ($students===null): ?>
+        <div class="attendance-empty">فهرست این تاریخ قابل تأیید نیست. برای تطبیق مدارک به مدیر مراجعه کنید.</div>
+    <?php elseif (!$students): ?>
         <div class="attendance-empty">برای این کلاس دانش‌آموز فعالی ثبت نشده است.</div>
     <?php else: ?>
         <?php if (!$readOnly): ?>
@@ -277,7 +282,9 @@ require __DIR__ . '/../includes/header.php';
             </div>
             <div class="attendance-submit-bar">
                 <div class="help-text"><?= e(jalali_date_display($date)) ?> · <?= e(session_period_label($sessionNo)) ?></div>
-                <button class="btn" type="submit">ذخیره حضور و غیاب امروز</button>
+                <button class="btn" type="submit"><?= $historical
+                    ? e(($recordMap ? 'ذخیرهٔ اصلاح حضور و غیاب ' : 'ثبت حضور و غیاب ').jalali_date_display($date))
+                    : 'ذخیره حضور و غیاب امروز' ?></button>
             </div>
         </form>
         <?php else: ?>

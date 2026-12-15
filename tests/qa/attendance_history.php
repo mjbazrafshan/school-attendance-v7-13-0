@@ -147,10 +147,13 @@ function att_test_request(string $address,PDO $pdo): void
     stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_sessions')->fetchColumn()===0
         && (int)$pdo->query('SELECT COUNT(*) FROM finance_student_charges')->fetchColumn()===0,
         'activation creates neither attendance sessions nor financial charges');
-    [$duplicate,$message] = $admin->request($confirmation,$structured);
-    stab_check($duplicate===200 && str_contains($message,'هم‌پوشانی'),'a valid structured request cannot re-confirm the same range');
-    stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_ranges')->fetchColumn()===2,
-        'overlapping confirmation leaves timetable and roster unchanged');
+    $oldRanges = $pdo->query('SELECT * FROM attendance_roster_ranges ORDER BY id')->fetchAll();
+    $oldPlan = $pdo->query('SELECT * FROM attendance_timetable_ranges ORDER BY id')->fetchAll();
+    stab_check($admin->request($confirmation,$structured)[0]===302
+        && str_contains($admin->request($confirmation)[1],'با همین شواهد قبلاً تأیید شده است.')
+        && $pdo->query('SELECT * FROM attendance_roster_ranges ORDER BY id')->fetchAll()===$oldRanges
+        && $pdo->query('SELECT * FROM attendance_timetable_ranges ORDER BY id')->fetchAll()===$oldPlan,
+        'equivalent structured repeat is a successful no-op preserving the original audit rows');
     $slots=$pdo->query('SELECT id FROM attendance_timetable_slots WHERE assignment_id=1 ORDER BY period_no')->fetchAll(PDO::FETCH_COLUMN);
     $route='/teacher/attendance.php?confirmed_slot='.$slots[0].'&date='.$lesson;
     [$code,$week]=$former->request('/teacher/index.php?date='.$lesson);
@@ -168,12 +171,16 @@ function att_test_request(string $address,PDO $pdo): void
         'teacher navigation accepts Persian digits and the first day of Mehr');
     stab_check(str_contains($body,'statuses[1]') && str_contains($body,'statuses[2]') && !str_contains($body,'statuses[3]'),
         'former student remains in the historical roster and late enrolment is excluded');
+    stab_check(str_contains($body,'ثبت حضور و غیاب ') && !str_contains($body,'ذخیره حضور و غیاب امروز')
+        && preg_match('~<button class="btn" type="submit">ثبت حضور و غیاب ([^<]+)</button>~u',$body,$label)
+        && str_contains($body,'تاریخ جلسه <strong>'.$label[1].'</strong>'),'initial historical submit button names the actual Jalali lesson date');
     $entry=['_csrf'=>$teacher->csrf($route),'_attendance_date'=>$lesson,'_session_revision'=>'0','statuses'=>[1=>'present',2=>'late']];
     stab_check($teacher->request($route,$entry)[0]===302,'historical submission returns to its form');
     $saved=$pdo->query('SELECT s.id,s.session_date,DATE(a.marked_at) actual_day,COUNT(*) n FROM attendance_sessions s
         JOIN attendance_records a ON a.session_id=s.id GROUP BY s.id,s.session_date,DATE(a.marked_at)')->fetch();
     stab_check($saved && $saved['session_date']===$lesson && $saved['actual_day']!==$lesson && (int)$saved['n']===2,
         'single historical session stores both statuses with actual entry timestamp');
+    stab_check(str_contains($teacher->request($route)[1],'ذخیرهٔ اصلاح حضور و غیاب '.$label[1]),'correction is clearly labelled for the same historical date');
     $entry['_session_revision']='1';
     $entry['statuses'][2]='absent';
     $teacher->request($route,$entry);
@@ -311,7 +318,293 @@ function att_test_request(string $address,PDO $pdo): void
     stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_sessions')->fetchColumn()===$sessionsBefore
         && (int)$pdo->query('SELECT COUNT(*) FROM finance_student_charges')->fetchColumn()===0,
         'completeness checks and successful activation create neither sessions nor charges');
+    $pdo->exec("INSERT INTO school_classes(id,academic_year_id,grade_id,major_id,name,code) VALUES
+        (6,1,1,1,'Extend','HG6'),(7,1,1,1,'Bulk new','HG7'),(8,1,1,1,'Previously incomplete','HG8');
+        INSERT INTO teaching_assignments(id,class_id,subject_id,teacher_user_id) VALUES(6,6,2,4);
+        INSERT INTO teaching_schedule(assignment_id,weekday,shift,period_no) VALUES(6,$weekday,'afternoon',3)");
+    foreach ([6=>134,7=>135,8=>136] as $class=>$pupil) {
+        $insert->execute([$pupil,(string)$pupil,$class]);
+        $membership->execute([$pupil,$class,$start,null]);
+    }
+    $baseLife=array_replace($form,['classes'=>[6],'source_type'=>'review']);
+    $lifePost=static fn(array $draft,array $options=[]) =>
+        $admin->request($confirmation,array_replace($baseLife,['review_data'=>json_encode($draft)],$options));
+    $planLast=$date->modify('-3 days')->format('Y-m-d');
+    $rosterLast=$date->modify('-1 day')->format('Y-m-d');
+    $lessonRows=[$slot(6,'afternoon',3,'')];
+    stab_check($lifePost([6=>['plan'=>$lessonRows]],['kind'=>'timetable','last'=>$planLast])[0]===302
+        && $lifePost([6=>['members'=>[$row(134,$start,$rosterLast)]]],['kind'=>'roster','last'=>$rosterLast])[0]===302,
+        'first confirmation supports independent timetable and roster date bounds');
+    $lifeSnapshot=static function() use($pdo): array {
+        return array_map(static fn(string $table)=>$pdo->query("SELECT * FROM $table ORDER BY 1,2")->fetchAll(),
+            ['attendance_timetable_ranges','attendance_timetable_slots','attendance_roster_ranges','attendance_roster_intervals',
+            'attendance_sessions','attendance_records','attendance_change_log','finance_student_charges']);
+    };
+    $before=$lifeSnapshot();
+    $lifePreview=$confirmation.'?'.http_build_query(['classes'=>[6],'from'=>$start,'last'=>$end]);
+    [$status,$body]=$admin->request($lifePreview);
+    stab_check($status===200 && str_contains($body,'نیازمند تمدید')
+        && str_contains($body,'تاریخ‌های بدون پوشش در پیش‌نمایش تمدید'),'administrator sees distinct existing and proposed extension bounds');
+    preg_match_all('/name="coverage\[6\]\[(timetable|roster)\]" value="([a-f0-9]{64})"/',$body,$keys,PREG_SET_ORDER);
+    $token=[];
+    foreach ($keys as [,$scope,$value]) $token[$scope]=$value;
+    $fullDraft=[6=>['plan'=>$lessonRows,'members'=>[$row(134,$start,$end)]]];
+    [$status,$message]=$lifePost($fullDraft,['coverage'=>[6=>$token]]);
+    stab_check($status===200 && str_contains($message,'برای تمدید') && $lifeSnapshot()===$before,
+        'extension requires an explicit current preview acknowledgement');
+    [$status,$message]=$lifePost($fullDraft,['extension_reviewed'=>'yes','coverage'=>[6=>['timetable'=>str_repeat('0',64)]]]);
+    stab_check($status===200 && str_contains($message,'دوباره پیش‌نمایش') && $lifeSnapshot()===$before,
+        'forged extension preview is rejected without any database mutation');
+    $conflicting=$fullDraft;
+    $conflicting[6]['plan'][0]['co']='3';
+    [$status,$message]=$lifePost($conflicting,['extension_reviewed'=>'yes','coverage'=>[6=>$token],'source_type'=>'school']);
+    stab_check($status===200 && str_contains($message,'با ردیف‌های درخواست تفاوت دارد') && $lifeSnapshot()===$before,
+        'a documented changed teacher cannot overwrite existing historical evidence');
+    $ack=['extension_reviewed'=>'yes','coverage'=>[6=>$token]];
+    stab_check($lifePost($fullDraft,$ack)[0]===302,'confirmed extension succeeds across two different uncovered intervals');
+    $planBounds=$pdo->query('SELECT valid_from,valid_until FROM attendance_timetable_ranges WHERE class_id=6 ORDER BY valid_from')->fetchAll(PDO::FETCH_NUM);
+    $rosterBounds=$pdo->query('SELECT valid_from,valid_until FROM attendance_roster_ranges WHERE class_id=6 ORDER BY valid_from')->fetchAll(PDO::FETCH_NUM);
+    $planEnd=$date->modify('-2 days')->format('Y-m-d');
+    stab_check($planBounds===[[$start,$planEnd],[$planEnd,$until]] && $rosterBounds===[[$start,$lesson],[$lesson,$until]],
+        'exact independent range boundaries are stored, preserving the original range dates');
+    $afterExtension=$lifeSnapshot();
+    stab_check($lifePost($fullDraft)[0]===302 && $lifeSnapshot()===$afterExtension,
+        'repeat across separately stored adjacent intervals is a no-op');
+    foreach ($before as $i=>$rows) {
+        stab_check(!array_filter($rows,static fn(array $r): bool=>!in_array($r,$afterExtension[$i],true)),
+            'extension preserves existing rows in snapshot table '.($i+1));
+    }
+
+    $pdo->prepare("INSERT INTO attendance_roster_ranges(class_id,academic_year_id,valid_from,valid_until,evidence_ref,change_reason,confirmed_by)
+        VALUES(8,1,?,?,'Synthetic R1 record','Preexisting incomplete',1)")->execute([$start,$until]);
+    $oldIncomplete=$lifeSnapshot();
+    [$status,$body]=$admin->request($confirmation.'?'.http_build_query(['view'=>'ranges','classes'=>[8],'from'=>$start,'last'=>$end]));
+    stab_check($status===200 && str_contains($body,'نیازمند بررسی تعارض') && str_contains($body,'هنرجو با بخشی از سابقهٔ بدون پوشش')
+        && $lifeSnapshot()===$oldIncomplete,'read-only review detects previously incomplete confirmation without altering the record');
+    $bulkRoster=[6=>['members'=>[$row(134,$start,$end)]],7=>['members'=>[$row(135,$start,$end)]],
+        8=>['empty'=>true,'excluded_members'=>[$row(136,$start,$end)]]];
+    [$status,$message]=$lifePost($bulkRoster,['kind'=>'roster','classes'=>[6,7,8],'source_type'=>'school']);
+    stab_check($status===200 && str_contains($message,'رسید کنارگذاری') && $lifeSnapshot()===$oldIncomplete,
+        'mixed bulk with a questionable prior range rolls back its new class and rejects retroactive invented exclusion');
+    unset($bulkRoster[8]);
+    stab_check($lifePost($bulkRoster,['kind'=>'roster','classes'=>[6,7]])[0]===302
+        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_ranges WHERE class_id=7')->fetchColumn()===1
+        && (int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_ranges WHERE class_id=6')->fetchColumn()===2,
+        'mixed bulk can confirm a new class while preserving already equivalent classes');
+
+    $sunday = (new DateTimeImmutable($start))->modify('next sunday');
+    $firstSaturday = $sunday->modify('-1 day')->format('Y-m-d');
+    $lastBeforeSaturday = $sunday->modify('+4 days')->format('Y-m-d');
+    $secondSaturday = $sunday->modify('+6 days')->format('Y-m-d');
+    $pdo->exec("INSERT INTO school_classes(id,academic_year_id,grade_id,major_id,name,code) VALUES
+        (10,1,1,1,'Saturday before overlap','HG10'),(11,1,1,1,'Saturday after overlap','HG11');
+        INSERT INTO teaching_assignments(id,class_id,subject_id,teacher_user_id) VALUES(10,10,2,4),(11,11,2,4);
+        INSERT INTO teaching_schedule(assignment_id,weekday,shift,period_no) VALUES
+        (10,0,'morning',3),(11,0,'morning',3)");
+    $saturdaySlot = static fn(int $id): array => ['plan'=>[array_replace($slot($id,'morning',3,''),['day'=>'0'])]];
+    stab_check($lifePost([10=>$saturdaySlot(10)],['kind'=>'timetable','classes'=>[10],
+        'from'=>$firstSaturday,'last'=>$lastBeforeSaturday])[0]===302
+        && $lifePost([11=>$saturdaySlot(11)],['kind'=>'timetable','classes'=>[11],
+            'from'=>$sunday->format('Y-m-d'),'last'=>$secondSaturday])[0]===302,
+        'overlapping dates without a common Saturday do not reject either timetable or underflow unsigned weekday arithmetic');
+
+    // R2.1: confirmed legacy rows are evidence to assess, never a membership shortcut.
+    $pdo->exec("INSERT INTO school_classes(id,academic_year_id,grade_id,major_id,name,code) VALUES
+        (12,1,1,1,'Incomplete roster','HG12'),(13,1,1,1,'Undated pupil','HG13'),(14,1,1,1,'Empty gaps','HG14');
+        INSERT INTO teaching_assignments(id,class_id,subject_id,teacher_user_id) VALUES(12,12,1,4);
+        INSERT INTO teaching_schedule(assignment_id,weekday,shift,period_no) VALUES(12,$weekday,'morning',1)");
+    $priorRange = $pdo->prepare("INSERT INTO attendance_roster_ranges(class_id,academic_year_id,valid_from,valid_until,evidence_ref,change_reason,confirmed_by)
+        VALUES(?,1,?,?,'Synthetic source','Legacy',1)");
+    $priorInterval = $pdo->prepare('INSERT INTO attendance_roster_intervals(range_id,student_id,valid_from,valid_until) VALUES(?,?,?,?)');
+    $priorRange->execute([12,$start,$until]);
+    $legacy = (int)$pdo->lastInsertId();
+    foreach (range(201,230) as $pupil) {
+        $insert->execute([$pupil,(string)$pupil,12]);
+        $membership->execute([$pupil,12,$start,null]);
+        if ($pupil<=228) $priorInterval->execute([$legacy,$pupil,$start,$until]);
+    }
+    $overview = static fn(int $id) => $admin->request($confirmation.'?'.http_build_query([
+        'view'=>'ranges','classes'=>[$id],'from'=>$start,'last'=>$end]))[1];
+    $prior = $lifeSnapshot();
+    [$result,$rejected] = $lifePost([12=>['plan'=>[$slot(12,'morning',1,'')]]],['classes'=>[12],'kind'=>'timetable']);
+    stab_check($result===200 && str_contains($rejected,'نیازمند بررسی فهرست') && $prior===$lifeSnapshot(),
+        'timetable-only approval cannot enable a legacy 28 of 30 roster');
+    $pdo->prepare("INSERT INTO attendance_timetable_ranges(class_id,academic_year_id,class_label,valid_from,valid_until,evidence_ref,change_reason,confirmed_by)
+        VALUES(12,1,'Incomplete roster',?,?,'Synthetic source','Legacy',1)")->execute([$start,$until]);
+    $rangeId = (int)$pdo->lastInsertId();
+    $pdo->exec("INSERT INTO attendance_timetable_slots(range_id,assignment_id,subject_id,subject_label,teacher_id,weekday,shift,period_no)
+        VALUES($rangeId,12,1,'Legacy class',4,$weekday,'morning',1)");
+    $legacySlot = (int)$pdo->lastInsertId();
+    $legacyRoute = "/teacher/attendance.php?confirmed_slot=$legacySlot&date=$lesson";
+    $send = ['_csrf'=>$outside->csrf('/teacher/attendance.php?confirmed_slot='.$pdo->query('SELECT id FROM attendance_timetable_slots WHERE assignment_id=2 LIMIT 1')->fetchColumn().'&date='.$lesson),
+        '_attendance_date'=>$lesson,'_session_revision'=>'0','statuses'=>array_fill_keys(range(201,228),'present')];
+    $prior = $lifeSnapshot();
+    $screen = $outside->request($legacyRoute)[1];
+    $dashboard = $outside->request('/teacher/index.php?date='.$lesson)[1];
+    stab_check(str_contains($overview(12),'<strong>نیازمند بررسی فهرست</strong>') && str_contains($screen,'نیازمند بررسی فهرست')
+        && !str_contains($screen,'id="attendance-form"') && str_contains($dashboard,'نیازمند بررسی فهرست')
+        && !str_contains(html_entity_decode($dashboard),$legacyRoute),'admin, dashboard and direct GET agree on legacy integrity hold');
+    stab_check($outside->request($legacyRoute,$send)[0]===302 && $prior===$lifeSnapshot(),
+        'valid teacher POST with the obsolete roster creates neither session nor records');
+    $pdo->prepare("INSERT INTO attendance_sessions(assignment_id,session_date,session_no,created_by,lesson_class_id,lesson_shift,
+        confirmed_slot_id,confirmed_slot_linked_by,confirmed_slot_linked_at) VALUES(12,?,1,4,12,'morning',?,4,NOW())")->execute([$lesson,$legacySlot]);
+    $savedId = (int)$pdo->lastInsertId();
+    $pdo->exec("INSERT INTO attendance_records(session_id,student_id,status,marked_by)
+        SELECT $savedId,student_id,'late',4 FROM attendance_roster_intervals WHERE range_id=$legacy");
+    $prior = $lifeSnapshot();
+    $outside->request($legacyRoute,$send);
+    $query = "?class_id=12&date_from=$lesson&date_to=$lesson";
+    $report = $admin->request('/admin/reports.php'.$query)[1];
+    $csv = $admin->request('/admin/export_report.php'.$query)[1];
+    stab_check(str_contains($report,'data-attendance-state="roster_review"') && str_contains($report,'data-attendance-count="total">28<')
+        && substr_count(trim($csv),"\n")===28 && substr_count($csv,'تأخیر')===28 && $prior===$lifeSnapshot(),
+        'legacy correction blocked and all 28 saved late marks remain visible in flagged report and CSV');
+    $insert->execute([231,'231',13]);
+    $insert->execute([232,'232',13]);
+    $membership->execute([231,13,$start,null]);
+    $priorRange->execute([13,$start,$until]);
+    $priorInterval->execute([(int)$pdo->lastInsertId(),231,$start,$until]);
+    stab_check(str_contains($overview(13),'<strong>نیازمند بررسی فهرست</strong>') && str_contains($overview(13),'بدون سابقهٔ تاریخ‌دار'),
+        'undated current pupil triggers review without inferring historic membership');
+    $evidenceDay = $date->modify('-1 day')->format('Y-m-d');
+    $documentedSlot=(int)$pdo->query('SELECT id FROM attendance_timetable_slots WHERE assignment_id=4')->fetchColumn();
+    $docRange=$pdo->query('SELECT * FROM attendance_roster_ranges WHERE class_id=4')->fetch();
+    $docRange['rows']=[[131,$start,$lesson],[131,$after,$until]];
+    $pupils=[['id'=>131,'valid_from'=>$start,'valid_until'=>$lesson],['id'=>131,'valid_from'=>$after,'valid_until'=>null],
+        ['id'=>132,'valid_from'=>null,'valid_until'=>null]];
+    stab_check($documentedSlot && !attendance_roster_issues($docRange,$pupils) && !str_contains($overview(4),'نیازمند بررسی فهرست'),
+        'original receipt verifies an excluded pupil without erasing inactivity or creating membership');
+    $docRange['change_reason']=str_replace('SHA-256 ','SHA-256 0',$docRange['change_reason']);
+    stab_check((bool)attendance_roster_issues($docRange,$pupils),'a mismatched receipt cannot clear the review hold');
+
+    // Empty intervals on either side of one confirmed day require separate decisions.
+    $insert->execute([233,'233',14]);
+    $membership->execute([233,14,$evidenceDay,$lesson]);
+    $inner=[14=>['members'=>[$row(233,$evidenceDay,$evidenceDay)]]];
+    $options=['classes'=>[14],'kind'=>'roster'];
+    stab_check($lifePost($inner,$options+['from'=>$evidenceDay,'last'=>$evidenceDay])[0]===302,'verified nonempty centre interval');
+    $preview=$admin->request($confirmation.'?'.http_build_query(['classes'=>[14],'from'=>$start,'last'=>$end]))[1];
+    preg_match('/name="coverage\[14\]\[roster\]" value="([a-f0-9]{64})"/',$preview,$key);
+    $options+=['extension_reviewed'=>'yes','coverage'=>[14=>['roster'=>$key[1]]]];
+    $prior=$lifeSnapshot();
+    $decisions=[$start.'/'.$evidenceDay,$lesson.'/'.$until];
+    stab_check(substr_count($preview,'data-empty-gap=')===2 && $lifePost($inner,$options)[0]===200 && $prior===$lifeSnapshot(),
+        'no implicit empty confirmation after clipping a nonempty roster');
+    $onlyOne=$inner;
+    $onlyOne[14]['empty_gaps']=[$decisions[0]];
+    $withDoc=$options+['source_type'=>'school','source_ref'=>'Synthetic register'];
+    stab_check($lifePost($onlyOne,$withDoc)[0]===200 && $prior===$lifeSnapshot(),'no partial writes if only one of two empty gaps is acknowledged');
+    $allEmpty=$inner;
+    $allEmpty[14]['empty_gaps']=$decisions;
+    stab_check($lifePost($allEmpty,$options)[0]===200 && $prior===$lifeSnapshot(),'gap-specific empty decisions require a documentary source');
+    $contradiction=$allEmpty;
+    $contradiction[14]['members'][]=$row(233,$lesson,$end);
+    stab_check($lifePost($contradiction,$withDoc)[0]===200 && $prior===$lifeSnapshot(),'empty gap with a member is rejected');
+    stab_check($lifePost($allEmpty,$withDoc)[0]===302
+        && (int)$pdo->query("SELECT COUNT(*) FROM attendance_roster_ranges WHERE class_id=14 AND change_reason LIKE '%فهرست خالی تأیید شد%'")->fetchColumn()===2,
+        'two independent documented empty decisions are accepted and audited');
+    // Use real requests for the calendar-aware assessment. Never bootstrap app.php in this CLI fixture.
+    $emptyRoute="/teacher/attendance.php?confirmed_slot=$documentedSlot&date=$lesson";
+    $emptyScreen=$former->request($emptyRoute)[1];
+    $emptyReport=$admin->request("/admin/reports.php?class_id=4&date_from=$lesson&date_to=$lesson")[1];
+    $emptyWeek=$former->request('/teacher/index.php?date='.$lesson)[1];
+    stab_check(str_contains($emptyScreen,'فهرست تأییدشده در این تاریخ هنرجویی ندارد')
+        && !str_contains($emptyScreen,'id="attendance-form"')
+        && str_contains($emptyReport,'data-attendance-state="roster_empty"')
+        && str_contains($emptyWeek,'بدون هنرجو در این تاریخ') && !str_contains(html_entity_decode($emptyWeek),$emptyRoute),
+        'documented inactivity has no editable form and is distinct from an unresolved roster in the report and dashboard');
+    $gapDates=$pdo->query('SELECT r.valid_from,r.valid_until,i.student_id FROM attendance_roster_ranges r
+        LEFT JOIN attendance_roster_intervals i ON i.range_id=r.id WHERE r.class_id=14 ORDER BY r.valid_from')->fetchAll(PDO::FETCH_NUM);
+    stab_check($gapDates===[[$start,$evidenceDay,null],[$evidenceDay,$lesson,233],[$lesson,$until,null]],
+        'two verified empty intervals surround exactly one documented membership day');
+    $confirmedGaps=$lifeSnapshot();
+    stab_check($lifePost($allEmpty,$withDoc)[0]===302 && $confirmedGaps===$lifeSnapshot(),'repeated documented gap request preserves audit decisions');
+
 }
+
+function att_test_server(string $temp): array
+{
+    $socket = stream_socket_server('tcp://127.0.0.1:0');
+    if (!$socket) throw new RuntimeException('No test port available.');
+    $address = stream_socket_get_name($socket,false);
+    fclose($socket);
+    $server=proc_open([PHP_BINARY,'-d',"session.save_path=$temp/sessions",'-S',$address,'-t',"$temp/app","$temp/router.php"],
+        [0=>['file','/dev/null','r'],1=>['file',"$temp/server.log",'a'],2=>['file',"$temp/server.log",'a']],$pipes);
+    if (!is_resource($server)) throw new RuntimeException('Cannot run test server.');
+    for ($i=0;$i<80;$i++) {
+        $probe=@stream_socket_client("tcp://$address",$code,$error,0.1);
+        if ($probe) { fclose($probe); return [$server,$address]; }
+        usleep(30000);
+    }
+    proc_terminate($server);
+    proc_close($server);
+    throw new RuntimeException('Test server did not start.');
+}
+
+function att_test_concurrent_activation(PDO $pdo, string $address, string $temp, string $root): void
+{
+    $date = (string)$pdo->query('SELECT starts_on FROM academic_years WHERE id=1')->fetchColumn();
+    $pdo->exec("INSERT INTO school_classes(id,academic_year_id,grade_id,major_id,name,code) VALUES(9,1,1,1,' concurrent ','HG9');
+        INSERT INTO students(id,student_code,first_name,last_name,class_id,active) VALUES(137,'00137','Synthetic','Concurrent',9,1)");
+    $pdo->prepare("INSERT INTO student_class_history(student_id,class_id,valid_from,source,changed_by)
+        VALUES(137,9,?,'manual',1)")->execute([$date]);
+    [$mirror,$secondAddress] = att_test_server($temp);
+    $child = "$temp/confirmation-client.php";
+    file_put_contents($child, <<<'CHILD'
+<?php
+define('SEC001_HELPERS_ONLY',true);
+require $argv[1].'/tests/sec001_personnel.php';
+[$address,$cookie,$form]=json_decode(file_get_contents($argv[2]),true,512,JSON_THROW_ON_ERROR);
+$http=new SecHttp($address);
+$http->cookie=$cookie;
+echo $http->request('/admin/attendance_history.php',$form)[0]."\n";
+CHILD);
+    $workers = [];
+    try {
+        $form = ['year'=>'1','classes'=>['9'],'from'=>$date,'last'=>$date,'kind'=>'roster','reviewed'=>'yes',
+            'review_data'=>json_encode([9=>['members'=>[['student'=>'137','start'=>$date,'end'=>$date]]]])];
+        foreach ([$address,$secondAddress] as $i=>$site) {
+            $http = new SecHttp($site);
+            if (!$http->login('hist_admin','OldSynthetic42!')) throw new RuntimeException('Concurrent admin login failed.');
+            $form['_csrf'] = $http->csrf('/admin/attendance_history.php');
+            file_put_contents("$temp/confirmation-$i.json",json_encode([$site,$http->cookie,$form]));
+        }
+        $pdo->beginTransaction();
+        $pdo->query('SELECT id FROM academic_years WHERE id=1 FOR UPDATE')->fetchColumn();
+        for ($i=0;$i<2;$i++) {
+            $proc = proc_open([PHP_BINARY,$child,$root,"$temp/confirmation-$i.json"],
+                [0=>['file','/dev/null','r'],1=>['pipe','w'],2=>['file',"$temp/concurrency.log",'a']],$pipes);
+            if (!is_resource($proc)) throw new RuntimeException('Cannot start confirmation client.');
+            $workers[] = [$proc,$pipes[1]];
+        }
+        for ($i=0;$i<150;$i++) {
+            $arrived = count(glob("$temp/activation-arrived-*"));
+            if ($arrived===2) break;
+            usleep(25000);
+        }
+        $read = array_column($workers,1);
+        $write = $except = [];
+        $waiting = stream_select($read,$write,$except,0,180000)===0;
+        $before = (int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_ranges WHERE class_id=9')->fetchColumn();
+        $pdo->commit();
+        $statuses=[];
+        foreach ($workers as [$proc,$output]) {
+            stream_set_timeout($output,5);
+            $statuses[] = trim((string)fgets($output));
+        }
+        stab_check($arrived===2 && $waiting && $before===0 && $statuses===['302','302'],
+            'both HTTP requests reach separate servers before the year lock is released and finish with success');
+        stab_check((int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_ranges WHERE class_id=9')->fetchColumn()===1
+            && (int)$pdo->query('SELECT COUNT(*) FROM attendance_roster_intervals WHERE student_id=137')->fetchColumn()===1,
+            'concurrent activation creates exactly one authoritative range and membership');
+    } finally {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        foreach ($workers as [$proc,$output]) { fclose($output); proc_terminate($proc); proc_close($proc); }
+        proc_terminate($mirror);
+        proc_close($mirror);
+    }
+}
+
 
 $config = getenv('STAB001_TEST_CONFIG');
 if (!$config || !is_file($config)) throw new RuntimeException('Run with disposable QA.');
@@ -351,22 +644,18 @@ try {
         if (!copy(stab_authorized_source($root,$name),$path)) throw new RuntimeException('Cannot copy the verified web fixture.');
     }
     stab_webroot_config($settings,$temp,$db,'');
-    $socket = stream_socket_server('tcp://127.0.0.1:0');
-    if (!$socket) throw new RuntimeException('No test port available.');
-    $address = stream_socket_get_name($socket,false);
-    fclose($socket);
-    $router = "$temp/router.php";
-    file_put_contents($router,'<?php $_SERVER["HTTPS"]="on"; return false;');
-    $server=proc_open([PHP_BINARY,'-d',"session.save_path=$temp/sessions",'-S',$address,'-t',"$temp/app",$router],
-        [0=>['file','/dev/null','r'],1=>['file',"$temp/server.log",'a'],2=>['file',"$temp/server.log",'a']],$pipes);
-    if (!is_resource($server)) throw new RuntimeException('Cannot run test server.');
-    for ($i=0;$i<80;$i++) {
-        $probe=@stream_socket_client("tcp://$address",$code,$error,0.1);
-        if ($probe) { fclose($probe); break; }
-        usleep(30000);
-    }
+    file_put_contents("$temp/router.php", <<<'ROUTER'
+<?php
+$_SERVER['HTTPS']='on';
+if ($_SERVER['REQUEST_METHOD']==='POST' && ($_POST['classes'] ?? [])===['9']) {
+    touch(__DIR__.'/activation-arrived-'.hash('sha256',$_POST['_csrf']));
+}
+return false;
+ROUTER);
+    [$server,$address] = att_test_server($temp);
     att_test_request($address,$pdo);
     att_test_concurrency($pdo,$db,$temp,$root);
+    att_test_concurrent_activation($pdo,$address,$temp,$root);
 } finally {
     if (is_resource($server)) { proc_terminate($server); proc_close($server); }
     $pdo->exec("DROP DATABASE IF EXISTS `$db`");

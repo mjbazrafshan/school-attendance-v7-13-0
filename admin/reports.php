@@ -70,6 +70,9 @@ require __DIR__.'/../includes/header.php';
 <section class="card">
     <h2>جلسه‌های درس</h2>
     <?php if ($hasHistoricalDates): ?><p class="help-text">برای روزهای بدون تأیید، برنامهٔ روزهای گذشته نسخهٔ تاریخ‌دار ندارد. زنگ‌های تأییدشده و سوابق ثبت‌شده نمایش داده می‌شوند.</p><?php endif; ?>
+    <?php if (in_array('roster_review',array_column($sessions,'state'),true)): ?>
+    <p class="alert alert-warning">نیازمند بررسی فهرست · در گزارش و CSV فقط رکوردهای ذخیره‌شده نمایش داده می‌شوند. تا بررسی مدارک، کامل بودن فهرست این جلسه‌ها تأیید نشده است.</p>
+    <?php endif; ?>
     <p class="help-text">شمارها تعداد وضعیت‌های ثبت‌شده‌اند. برای دیدن نام دانش‌آموزان، عدد هر وضعیت را باز کنید. زنگ بدون ثبت به‌عنوان غیبت شمرده نمی‌شود.</p>
     <div class="table-wrap">
         <table>

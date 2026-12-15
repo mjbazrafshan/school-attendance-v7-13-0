@@ -20,7 +20,7 @@ $labels = attendance_report_state_labels();
 $counts = array_fill_keys(array_keys($labels),0);
 foreach ($rows as $row) $counts[$row['state']]++;
 $visible = array_values(array_filter($rows,static fn(array $row) =>
-    $show === 'all' || ($show === 'complete' ? $row['state'] === 'registered' : !in_array($row['state'],['registered','cancelled'],true))));
+    $show === 'all' || ($show === 'complete' ? $row['state'] === 'registered' : !in_array($row['state'],['registered','cancelled','roster_empty'],true))));
 $reportUrl = url('admin/reports.php?'.http_build_query(attendance_report_filters_url($filters)));
 require __DIR__.'/../includes/header.php';
 ?>

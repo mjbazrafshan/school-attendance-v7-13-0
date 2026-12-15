@@ -521,6 +521,11 @@ body,button,input,select,textarea{font-family:'Vazirmatn Self',Tahoma,'Segoe UI'
 .grade-entry-table th,.grade-entry-table td{white-space:normal}
 
 /* V7.6.1 — Mobile-first teacher navigation: same component metrics as student. */
+.teacher-shell .attendance-submit-bar {
+ position:sticky;bottom:8px;z-index:5;background:var(--card,#fff);
+ border:1px solid var(--border);border-radius:14px;padding:10px;
+}
+.teacher-shell .student-attendance { scroll-margin-block-end:200px; }
 .teacher-bottom-nav{display:none}
 @media(max-width:860px){
  .teacher-shell{padding-bottom:calc(76px + env(safe-area-inset-bottom,0px))}
@@ -549,6 +554,8 @@ body,button,input,select,textarea{font-family:'Vazirmatn Self',Tahoma,'Segoe UI'
     display:grid; position:fixed; inset:auto 0 0 0; z-index:110;
   }
   body.teacher-shell { padding-bottom:calc(85px + env(safe-area-inset-bottom,0px)); }
+  body.teacher-shell .attendance-submit-bar { bottom:calc(76px + env(safe-area-inset-bottom,0px)); }
+  body.teacher-shell .attendance-submit-bar .btn { white-space:normal; height:auto; min-height:44px; }
   body.teacher-shell > main.container { padding-bottom:18px; }
 }
 @media (min-width:861px) {

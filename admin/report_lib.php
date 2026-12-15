@@ -255,6 +255,7 @@ function attendance_report_sessions(PDO $pdo, array $filters, string $today): ar
         if (!isset($confirmedSlots[$bell]) && !isset($occupied[$bell])) $rows[] = $slot + ['session_id' => null, 'session_date' => $today, 'state' => 'missing'] + attendance_report_totals([]);
     }
     array_push($rows,...array_values($confirmedSlots));
+    attendance_report_roster_states($pdo,$rows,$today);
     $shiftOrder = ['morning'=>0, 'afternoon'=>1];
     usort($rows, static fn(array $a, array $b)=>
         strcmp($b['session_date'],$a['session_date']) ?:
@@ -263,10 +264,40 @@ function attendance_report_sessions(PDO $pdo, array $filters, string $today): ar
     return $rows;
 }
 
+// Preserve all recorded rows, counts and drill-downs. Only change the review designation.
+function attendance_report_roster_states(PDO $pdo, array &$rows, string $today): void
+{
+    require_once __DIR__.'/../includes/attendance_history.php';
+    $byClass = [];
+    foreach ($rows as $i=>$row) {
+        if ($row['state']==='cancelled' || $row['state']==='legacy') continue;
+        if (!empty($row['confirmed_id']) || $row['session_date']<$today) {
+            $byClass[$row['class_id']][$row['session_date']][] = $i;
+        }
+    }
+    foreach ($byClass as $class=>$dates) {
+        $days = array_keys($dates);
+        $until = (new DateTimeImmutable(max($days)))->modify('+1 day')->format('Y-m-d');
+        $ranges = attendance_roster_review($pdo,(int)$class,min($days),$until);
+        foreach ($dates as $date=>$indices) {
+            $ids = attendance_roster_ids($ranges,$date);
+            foreach ($indices as $i) {
+                if ($ids===[] && !$rows[$i]['total_count']) {
+                    $rows[$i]['state'] = 'roster_empty';
+                } elseif ($ids===null || ($rows[$i]['total_count'] && (int)$rows[$i]['total_count']!==count($ids))) {
+                    $rows[$i]['state'] = 'roster_review';
+                }
+            }
+        }
+    }
+}
+
 function attendance_report_state_labels(): array
 {
     return [
         'registered' => 'دارای ثبت حضور',
+        'roster_review' => 'نیازمند بررسی فهرست',
+        'roster_empty' => 'بدون هنرجو در این تاریخ',
         'missing' => 'زنگ تأییدشدهٔ برنامه جاری، بدون ثبت',
         'confirmed_missing' => 'زنگ تأییدشدهٔ تاریخی، بدون ثبت',
         'cancelled' => 'زنگ لغوشده',

@@ -116,18 +116,228 @@ function attendance_history_known_slot(PDO $pdo, int $slot, int $teacher, string
     return $q->fetch() ?: null;
 }
 
-function attendance_history_roster(PDO $pdo, int $class, string $date): ?array
+function attendance_confirmation_people(PDO $pdo, int $class, string $yearStart, string $from, string $until, bool $lock = false): array
 {
-    $q = $pdo->prepare('SELECT id FROM attendance_roster_ranges WHERE class_id=? AND valid_from<=? AND ?<valid_until LIMIT 2');
-    $q->execute([$class,$date,$date]);
-    $ranges = $q->fetchAll(PDO::FETCH_COLUMN);
-    if (count($ranges) !== 1) return null;
-    $q = $pdo->prepare('SELECT s.id,s.student_code,s.first_name,s.last_name FROM attendance_roster_intervals i
-        JOIN students s ON s.id=i.student_id WHERE i.range_id=? AND i.valid_from<=? AND ?<i.valid_until
-        ORDER BY s.last_name,s.first_name,s.id');
-    $q->execute([$ranges[0],$date,$date]);
-    $roster = $q->fetchAll();
-    return count(array_unique(array_column($roster,'id'))) === count($roster) ? $roster : null;
+    // Lock the class/date range in the evidence index and current pupil rows separately.
+    $suffix = $lock ? ' FOR UPDATE' : '';
+    $q = $pdo->prepare('SELECT s.id,s.first_name,s.last_name,s.student_code,h.valid_from,h.valid_until
+        FROM student_class_history h FORCE INDEX (idx_class_history_dates) JOIN students s ON s.id=h.student_id
+        WHERE h.class_id=? AND h.valid_from<? AND (h.valid_until IS NULL OR h.valid_until>?)'.$suffix);
+    $q->execute([$class,attendance_history_year_end($yearStart),$yearStart]);
+    $history = $q->fetchAll();
+    $known = array_column($history,null,'id');
+    $dated = array_filter($history,static fn(array $p): bool =>
+        $p['valid_from']<$until && ($p['valid_until']===null || $p['valid_until']>$from));
+    $datedInRange = array_column($dated,null,'id');
+    $q = $pdo->prepare('SELECT id,first_name,last_name,student_code,NULL valid_from,NULL valid_until
+        FROM students WHERE class_id=?'.$suffix);
+    $q->execute([$class]);
+    $current = array_diff_key(array_column($q->fetchAll(),null,'id'),$datedInRange);
+    foreach ($current as $id=>&$person) $person['dated_outside_range'] = isset($known[$id]);
+    unset($person);
+    $people = array_merge($dated,array_values($current));
+    usort($people,static fn(array $a,array $b) =>
+        [$a['last_name'],$a['first_name'],$a['id'],$a['valid_from']] <=> [$b['last_name'],$b['first_name'],$b['id'],$b['valid_from']]);
+    return $people;
+}
+
+/** Check coverage of a half-open interval using sorted, possibly adjacent intervals. */
+function attendance_confirmation_covers(array $intervals, string $from, string $until): bool
+{
+    foreach ($intervals as [$begin,$end]) {
+        if ($begin>$from) break;
+        $from = max($from,$end);
+        if ($from >= $until) return true;
+    }
+    return false;
+}
+
+function attendance_confirmation_membership_union(array $rows): array
+{
+    sort($rows);
+    $result = [];
+    foreach ($rows as [$student,$begin,$end]) {
+        $last = array_key_last($result);
+        if ($last!==null && $result[$last][0]===$student) {
+            if ($begin<$result[$last][2]) throw new AttendanceHistoryError('عضویت‌های تأییدشدهٔ یک هنرجو هم‌پوشانی دارند.');
+            if ($begin===$result[$last][2]) {
+                $result[$last][2] = $end;
+                continue;
+            }
+        }
+        $result[] = [$student,$begin,$end];
+    }
+    return $result;
+}
+
+function attendance_confirmation_receipt(array $range): ?string
+{
+    return preg_match('/SHA-256 ([a-f0-9]{64})\z/',$range['change_reason'],$match) ? $match[1] : null;
+}
+
+function attendance_confirmation_exclusion_digest(array $excluded): string
+{
+    sort($excluded);
+    return hash('sha256',json_encode($excluded,JSON_THROW_ON_ERROR));
+}
+
+/** Current pupils without dated evidence need a decision, not inferred membership. */
+function attendance_roster_expectations(array $people, string $from, string $until): array
+{
+    $expected = $dated = [];
+    foreach ($people as $person) {
+        if ($person['dated_outside_range'] ?? false) continue;
+        $interval = [max($from,$person['valid_from'] ?? $from),min($until,$person['valid_until'] ?? $until)];
+        if ($interval[0] >= $interval[1]) continue;
+        $expected[$person['id']][] = $interval;
+        if ($person['valid_from']!==null) $dated[$person['id']][] = $interval;
+    }
+    foreach ($expected as &$intervals) sort($intervals);
+    unset($intervals);
+    foreach ($dated as &$intervals) sort($intervals);
+    unset($intervals);
+    return [$expected,$dated];
+}
+
+/** Reconstruct omitted intervals over the WHOLE original range before comparing its receipt. */
+function attendance_roster_issues(array $range, array $people): array
+{
+    $from = $range['valid_from'];
+    $until = $range['valid_until'];
+    [$expected,$dated] = attendance_roster_expectations($people,$from,$until);
+    $documented = preg_match('/^(مدارک مدرسه|دفتر کلاس) · \S/u',$range['evidence_ref'])===1;
+    $receipt = attendance_confirmation_receipt($range);
+    $stored = $issues = $missing = [];
+    if (!$range['rows'] && (!$documented || !str_contains($range['change_reason'],'فهرست خالی تأیید شد'))) {
+        $issues[] = [0,$from,$until,'تأیید مستند فهرست خالی یافت نشد'];
+    }
+    foreach ($range['rows'] as [$id,$begin,$end]) {
+        if ($begin<$from || $end>$until || $begin>=$end) {
+            $issues[] = [$id,$from,$until,'عضویت خارج از بازه'];
+            continue;
+        }
+        if (!$documented && !attendance_confirmation_covers($dated[$id] ?? [],$begin,$end)) {
+            $issues[] = [$id,$begin,$end,'عضویت بدون مدرک قابل تطبیق'];
+        }
+        $stored[$id][] = [$begin,$end];
+    }
+    foreach ($stored as $id=>&$intervals) {
+        sort($intervals);
+        $last = $from;
+        foreach ($intervals as [$begin,$end]) {
+            if ($begin<$last) $issues[] = [$id,$begin,min($end,$last),'عضویت تکراری'];
+            $last = max($last,$end);
+        }
+    }
+    unset($intervals);
+    foreach ($expected as $id=>$intervals) {
+        foreach ($intervals as [$cursor,$limit]) {
+            foreach ($stored[$id] ?? [] as [$begin,$end]) {
+                if ($begin>=$limit) break;
+                if ($cursor<$begin) $missing[] = [(int)$id,$cursor,$begin];
+                $cursor = max($cursor,$end);
+                if ($cursor>=$limit) break;
+            }
+            if ($cursor<$limit) $missing[] = [(int)$id,$cursor,$limit];
+        }
+    }
+    // A reference alone is not proof of *which* people or dates were excluded.
+    if ($missing) {
+        try {
+            $matches = $receipt===attendance_confirmation_exclusion_digest($missing)
+                || $receipt===attendance_confirmation_exclusion_digest(attendance_confirmation_membership_union($missing));
+        } catch (AttendanceHistoryError) {
+            $matches = false;
+        }
+        if (!$documented || !$matches) {
+            foreach ($missing as [$id,$begin,$end]) {
+                $issues[] = [$id,$begin,$end,isset($dated[$id]) ? 'سابقهٔ تاریخ‌دار بدون پوشش' : 'عضویت فعلی بدون سابقهٔ تاریخ‌دار یا تصمیم مستند'];
+            }
+        }
+    } elseif ($receipt!==null) {
+        $issues[] = [0,$from,$until,'رسید کنارگذاری قابل تطبیق نیست'];
+    }
+    return $issues;
+}
+
+function attendance_roster_issues_in(array $range, string $from, string $until): array
+{
+    return array_values(array_filter($range['issues'],static fn(array $issue): bool =>
+        $issue[1]<$until && $issue[2]>$from));
+}
+
+/** The same assessment serves lifecycle previews, locked writes and report snapshots. */
+function attendance_roster_review(PDO $pdo, int $class, string $from, string $until, bool $lock=false): array
+{
+    $suffix = $lock ? ' FOR UPDATE' : '';
+    $q = $pdo->prepare('SELECT r.id,r.valid_from,r.valid_until,r.change_reason,r.evidence_ref,r.academic_year_id
+        FROM attendance_roster_ranges r
+        WHERE r.class_id=? AND r.valid_from<? AND r.valid_until>? ORDER BY r.valid_from,r.id'.$suffix);
+    $q->execute([$class,$until,$from]);
+    $ranges = [];
+    foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $range) $ranges[$range['id']] = $range+['rows'=>[],'issues'=>[]];
+    if (!$ranges) return [];
+    // The class/year FK fixes the year. Do not upgrade the teacher's shared year lock.
+    $q = $pdo->prepare('SELECT starts_on FROM academic_years WHERE id=?'.($lock ? ' LOCK IN SHARE MODE' : ''));
+    $q->execute([reset($ranges)['academic_year_id']]);
+    $start = $q->fetchColumn();
+    $people = $start ? attendance_confirmation_people($pdo,$class,$start,min(array_column($ranges,'valid_from')),
+        max(array_column($ranges,'valid_until')),$lock) : [];
+    $ids = implode(',',array_fill(0,count($ranges),'?'));
+    $q = $pdo->prepare("SELECT range_id,student_id,valid_from,valid_until FROM attendance_roster_intervals
+        WHERE range_id IN ($ids) ORDER BY range_id,student_id,valid_from".$suffix);
+    $q->execute(array_keys($ranges));
+    foreach ($q->fetchAll(PDO::FETCH_NUM) as [$rangeId,$pupil,$begin,$end]) {
+        $ranges[$rangeId]['rows'][] = [(int)$pupil,$begin,$end];
+    }
+    foreach ($ranges as &$range) {
+        $range['issues'] = attendance_roster_issues($range,$people);
+        if (!$start || $range['valid_from']<$start || $range['valid_until']>attendance_history_year_end($start)) {
+            $range['issues'][] = [0,$range['valid_from'],$range['valid_until'],'خارج از سال تحصیلی تأییدشده'];
+        }
+    }
+    unset($range);
+    $q = $pdo->prepare("SELECT i.range_id,i.student_id,GREATEST(i.valid_from,h.valid_from),
+            LEAST(i.valid_until,COALESCE(h.valid_until,i.valid_until))
+        FROM attendance_roster_intervals i JOIN student_class_history h ON h.student_id=i.student_id
+        AND h.class_id<>? AND h.valid_from<i.valid_until AND (h.valid_until IS NULL OR h.valid_until>i.valid_from)
+        WHERE i.range_id IN ($ids)".$suffix);
+    $q->execute([$class,...array_keys($ranges)]);
+    foreach ($q->fetchAll(PDO::FETCH_NUM) as [$id,$pupil,$begin,$end]) {
+        $ranges[$id]['issues'][] = [(int)$pupil,$begin,$end,'تداخل با سابقهٔ کلاس دیگر'];
+    }
+    return array_values($ranges);
+}
+
+/** null = missing/ambiguous evidence. An empty array is a verified date with no members. */
+function attendance_roster_ids(array $ranges, string $date): ?array
+{
+    $ids = null;
+    foreach ($ranges as $range) {
+        if ($date<$range['valid_from'] || $date>=$range['valid_until']) continue;
+        if ($ids!==null) return null;
+        foreach ($range['issues'] as [, $begin,$end]) {
+            if ($begin<=$date && $date<$end) return null;
+        }
+        $ids = [];
+        foreach ($range['rows'] as [$id,$begin,$end]) {
+            if ($begin<=$date && $date<$end) $ids[] = $id;
+        }
+    }
+    return $ids;
+}
+
+function attendance_history_roster(PDO $pdo, int $class, string $date, bool $lock=false): ?array
+{
+    $until = (new DateTimeImmutable($date))->modify('+1 day')->format('Y-m-d');
+    $ids = attendance_roster_ids(attendance_roster_review($pdo,$class,$date,$until,$lock),$date);
+    if (!$ids) return $ids;
+    $params = implode(',',array_fill(0,count($ids),'?'));
+    $q = $pdo->prepare("SELECT id,student_code,first_name,last_name FROM students WHERE id IN ($params)
+        ORDER BY last_name,first_name,id".($lock ? ' FOR UPDATE' : ''));
+    $q->execute($ids);
+    $rows = $q->fetchAll();
+    return count($rows)===count($ids) ? $rows : null;
 }
 
 function attendance_history_current_slot(PDO $pdo, array $context, string $date): array

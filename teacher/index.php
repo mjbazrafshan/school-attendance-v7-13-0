@@ -59,7 +59,7 @@ $selected = new DateTimeImmutable($selectedDate);
 $week = $selected->modify('-'.attendance_history_day($selectedDate).' days');
 $thisWeek = $now->modify('-'.attendance_history_day($today).' days');
 $year = attendance_history_year($pdo);
-$historicalWeek = [];
+$historicalWeek = $weeklyRosters = [];
 if ($year && $year['starts_on'] && $week <= $now) {
     $q = $pdo->prepare('SELECT z.id confirmed_id,z.assignment_id,z.weekday,z.shift,z.period_no,z.subject_label,
         r.class_id,r.class_label,r.valid_from,r.valid_until
@@ -72,17 +72,25 @@ if ($year && $year['starts_on'] && $week <= $now) {
         if ($day >= $today || $day < $slot['valid_from'] || $day >= $slot['valid_until']) continue;
         $context = attendance_history_known_slot($pdo,(int)$slot['confirmed_id'],(int)$user['id'],$day);
         if (!$context) continue;
-        $state = 'نیازمند بررسی';
+        $classId = (int)$slot['class_id'];
+        $weeklyRosters[$classId] ??= attendance_roster_review($pdo,$classId,
+            $week->format('Y-m-d'),$week->modify('+7 days')->format('Y-m-d'));
+        $roster = attendance_roster_ids($weeklyRosters[$classId],$day);
+        $canOpen = !$context['cancelled'] && !empty($roster);
         if ($context['cancelled']) {
             $state = 'لغوشده';
-        } elseif (attendance_history_roster($pdo,(int)$slot['class_id'],$day)) {
+        } elseif ($roster===null) {
+            $state = 'نیازمند بررسی فهرست';
+        } elseif (!$roster) {
+            $state = 'بدون هنرجو در این تاریخ';
+        } else {
             try {
                 $state = attendance_bell_session($pdo,$context,$day) ? 'ثبت‌شده' : 'ثبت‌نشده';
             } catch (AttendanceHistoryError) {
                 $state = 'نیازمند بررسی';
             }
         }
-        $historicalWeek[$day][] = $slot + ['state'=>$state,'cancelled'=>(bool)$context['cancelled']];
+        $historicalWeek[$day][] = $slot + ['state'=>$state,'can_open'=>$canOpen];
     }
 }
 
@@ -112,7 +120,7 @@ foreach(admin_permission_catalog() as $permissionKey=>$permission){
 <?php foreach ($historicalWeek as $day=>$slots): foreach ($slots as $slot): ?>
 <tr><td><?=e(school_day_label((int)$slot['weekday']).' · '.jalali_date_display($day))?></td><td><?=e($slot['class_label'].' · '.$slot['subject_label'])?></td>
 <td><?=e(school_shift_label($slot['shift']).' · '.session_period_label((int)$slot['period_no']))?></td>
-<td><?php if (!$slot['cancelled']): ?><a href="<?=e(url('teacher/attendance.php?confirmed_slot='.$slot['confirmed_id'].'&date='.$day))?>"><?=e($slot['state'])?></a><?php else: ?><?=e($slot['state'])?><?php endif; ?></td></tr>
+<td><?php if ($slot['can_open']): ?><a href="<?=e(url('teacher/attendance.php?confirmed_slot='.$slot['confirmed_id'].'&date='.$day))?>"><?=e($slot['state'])?></a><?php else: ?><?=e($slot['state'])?><?php endif; ?></td></tr>
 <?php endforeach; endforeach; ?>
 </tbody></table></div>
 <?php elseif ($week < $thisWeek): ?>

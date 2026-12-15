@@ -2,6 +2,7 @@
 /** Administrator view for the historical attendance workflow. */
 $activationUrl = url('admin/attendance_history.php');
 $cancelUrl = url('admin/attendance_history.php?view=cancellations');
+$rangesUrl = url('admin/attendance_history.php?view=ranges');
 $days = school_week_days();
 $shifts = school_shifts();
 $periods = [1,2,3];
@@ -9,6 +10,7 @@ $periods = [1,2,3];
 <div class="history-activation">
 <nav class="actions history-nav" aria-label="حضور و غیاب گذشته">
 <a class="btn <?= $view==='activation' ? '' : 'secondary' ?>" href="<?=e($activationUrl)?>" <?= $view==='activation' ? 'aria-current="page"' : '' ?>>فعال‌سازی ثبت گذشته</a>
+<a class="btn <?= $view==='ranges' ? '' : 'secondary' ?>" href="<?=e($rangesUrl)?>" <?= $view==='ranges' ? 'aria-current="page"' : '' ?>>مشاهدهٔ بازه‌های فعال</a>
 <a class="btn <?= $view==='cancellations' ? '' : 'secondary' ?>" href="<?=e($cancelUrl)?>" <?= $view==='cancellations' ? 'aria-current="page"' : '' ?>>لغو زنگ و تعطیلی</a>
 </nav>
 <?php if ($view==='cancellations'): ?>
@@ -39,6 +41,8 @@ $periods = [1,2,3];
 <a class="btn" href="<?=e(url('admin/academic_years.php'))?>">تأیید آغاز سال جاری</a>
 <?php else: ?>
 <form method="get" action="<?=e($activationUrl)?>" class="history-controls" id="history-preview">
+<?php if ($view==='ranges'): ?><input type="hidden" name="view" value="ranges"><?php endif; ?>
+<?php if ($kind!=='both'): ?><input type="hidden" name="kind" value="<?=e($kind)?>"><?php endif; ?>
 <div class="history-field history-wide"><label for="history-year">سال تحصیلی</label>
 <select id="history-year" name="year" class="filter-control" aria-describedby="history-year-help" required>
 <?php foreach ($years as $academicYear): $current=(int)$academicYear['id']===(int)$year['id']; ?>
@@ -61,10 +65,71 @@ $periods = [1,2,3];
 </fieldset>
 <div class="history-field"><label for="history-from">از تاریخ</label><input class="jalali-date filter-control" id="history-from" name="from" required value="<?=e(jalali_date_display($from ?? $year['starts_on']))?>"></div>
 <div class="history-field"><label for="history-last">تا تاریخ (شامل این روز)</label><input class="jalali-date filter-control" id="history-last" name="last" required value="<?=e(jalali_date_display($last ?? date('Y-m-d')))?>"></div>
-<div class="history-wide"><button class="btn" type="submit" <?=!$classes?'disabled':''?>>پیش‌نمایش برنامه و فهرست</button></div>
+<div class="history-wide"><button class="btn" type="submit" <?=!$classes?'disabled':''?>><?=$view==='ranges'?'مشاهدهٔ وضعیت بازه':'پیش‌نمایش برنامه و فهرست'?></button></div>
 </form>
 <?php endif; ?>
 </section>
+<?php if ($overview): ?>
+<section class="card" id="history-coverage">
+<h2>وضعیت بازه‌های فعال</h2>
+<p>پوشش برنامه و فهرست جداگانه بررسی می‌شود. در تمدید، فقط تاریخ‌های بررسی‌شدهٔ بدون پوشش ثبت می‌شوند.</p>
+<p>اختلاف با سوابق تاریخ‌دار یا برنامهٔ جاری نیازمند بررسی با مدرک مدرسه است. این اختلاف ممکن است حاصل انتقال، تغییر برنامه یا کنارگذاری مستند باشد. سوابق قبلی در این صفحه تغییر نمی‌کنند.</p>
+<?php foreach ($overview as $id=>$item):
+    $status = attendance_confirmation_status($item['parts'],$from,$until);
+?>
+<details class="history-advanced" data-history-coverage="<?=$id?>" <?= $status!=='فعال شده'?'open':''?>>
+<summary><?=e(school_class_label($item['class']))?> <strong><?=e($status)?></strong></summary>
+<?php foreach ($item['parts'] as $part=>$coverage): $planPart = $part==='timetable'; ?>
+<h3><?=$planPart?'بازه‌های برنامه':'بازه‌های فهرست'?></h3>
+<?php if ($coverage['overlap']): ?><p>دو بازهٔ ثبت‌شده با هم هم‌پوشانی دارند. این بخش نیازمند بررسی تعارض است.</p><?php endif; ?>
+<?php if (!$coverage['ranges']): ?><p>در این محدوده بازهٔ تأییدشده‌ای وجود ندارد.</p><?php else: ?>
+<ul>
+<?php foreach ($coverage['ranges'] as $range): ?>
+<li>
+<?=e(attendance_confirmation_span($range['valid_from'],$range['valid_until']))?> ·
+<?=count($range['rows'])?> <?=$planPart?'زنگ تأییدشده':'ردیف عضویت'?> · <?=$range['sessions']?> جلسهٔ ثبت‌شده
+<?php if ($range['flags'] && $planPart): ?>
+<span class="help-text"> · <?=$range['flags']?> زنگ متفاوت یا بدون پوشش<?=attendance_confirmation_receipt($range)?' (رسید کنارگذاری دارد)':''?></span>
+<?php elseif ($range['flags']): ?>
+<details open class="history-advanced">
+<summary>نیازمند بررسی فهرست · بررسی مدارک این بازه</summary>
+<p>این بازه نیازمند بررسی تعارض با دفتر کلاس است. ثبت و اصلاح در تاریخ‌های حل‌نشده بسته است. سوابق قبلی در گزارش مدیر حفظ می‌شوند.</p>
+<?php $issues=attendance_roster_issues_in($range,$from,$until);
+$affected=count(array_unique(array_filter(array_column($issues,0)))); ?>
+<?php if ($affected): ?><p><?=$affected?> هنرجو با بخشی از سابقهٔ بدون پوشش یا نیازمند تطبیق</p><?php endif; ?>
+<ul><?php foreach ($issues as [$pupil,$first,$end,$cause]): ?>
+<li><?=e(attendance_confirmation_span(max($from,$first),min($until,$end)))?> ·
+<?php if (isset($item['pupils'][$pupil])): ?><?=e(full_name($item['pupils'][$pupil]).' · '.persian_digits($item['pupils'][$pupil]['student_code']))?> · <?php endif; ?>
+<?=e($cause)?></li>
+<?php endforeach; ?></ul>
+<p>مرجع ثبت‌شده · <?=e($range['evidence_ref'])?></p>
+<p>تاریخ ورود، انتقال، وقفه و کنارگذاری را با اصل مدارک تطبیق دهید. عضویت امروز برای اثبات گذشته کافی نیست. برای اصلاح سابقهٔ قبلی، نتیجهٔ بررسی را به مسئول مدرسه ارجاع دهید. این صفحه امکان جایگزینی سابقه را ندارد.</p>
+</details>
+<?php endif; ?>
+</li>
+<?php endforeach; ?>
+</ul>
+<?php endif; ?>
+<?php if ($coverage['gaps']): ?>
+<p>بازه‌های بدون پوشش <?=$coverage['extension']?'برای تمدید':''?></p>
+<ul><?php foreach ($coverage['gaps'] as [$begin,$end]):
+    $gapLast = (new DateTimeImmutable($end))->modify('-1 day')->format('Y-m-d');
+    $gapUrl = url('admin/attendance_history.php?'.http_build_query(['classes'=>[$id],'kind'=>$part,'from'=>$begin,'last'=>$gapLast]));
+?>
+<li><?=e(attendance_confirmation_span($begin,$end))?>
+<?php if ($coverage['extension'] || $view==='ranges'): ?>
+<a href="<?=e($gapUrl)?>">بررسی <?=$planPart?'برنامه':'فهرست'?> برای این بازه</a>
+<?php endif; ?>
+</li><?php endforeach; ?></ul>
+<?php endif; ?>
+<?php endforeach; ?>
+<?php if ($view==='ranges'): ?>
+<a class="btn secondary small" href="<?=e(url('admin/attendance_history.php?'.http_build_query(['classes'=>[$id],'from'=>$from,'last'=>$last])))?>">بررسی شواهد و تمدید</a>
+<?php endif; ?>
+</details>
+<?php endforeach; ?>
+</section>
+<?php endif; ?>
 <?php if ($preview): ?>
 <form method="post" action="<?=e($activationUrl)?>" id="history-confirm" data-draft="<?=e(json_encode($draft,JSON_INVALID_UTF8_SUBSTITUTE) ?: 'null')?>">
 <?=csrf_field()?>
@@ -75,6 +140,7 @@ $periods = [1,2,3];
 <h2>بررسی برنامه و فهرست</h2>
 <p>بازهٔ <?=e(jalali_date_display($from))?> تا <?=e(jalali_date_display($last))?>. همهٔ ردیف‌های پیشنهادی باید تأیید، اصلاح یا با مدرک کنار گذاشته شوند. ردیف بدون تصمیم، فعال‌سازی را متوقف می‌کند.</p>
 <p>اگر برنامه و فهرست کامل‌اند، پس از بررسی از دکمه‌های انتخاب همه استفاده کنید. برای کنارگذاری یا تغییر سوابق، مرجع مدرک مدرسه یا دفتر کلاس را وارد کنید.</p>
+<p>این فرم شواهد کامل کلاس را ثبت می‌کند. انتخاب درس و دبیر برای مجوز جداگانه در این نسخه در دسترس نیست.</p>
 </section>
 <?php foreach ($preview as $item):
     $id = (int)$item['class']['id'];
@@ -85,6 +151,9 @@ $periods = [1,2,3];
 ?>
 <section class="card history-review" data-review-class="<?=$id?>">
 <input type="hidden" name="classes[]" value="<?=$id?>">
+<?php foreach ($overview[$id]['parts'] as $part=>$coverage): ?>
+<input type="hidden" name="coverage[<?=$id?>][<?=$part?>]" value="<?=e($coverage['key'])?>">
+<?php endforeach; ?>
 <h2><?=e(school_class_label($item['class']))?></h2>
 <div data-review-kind="plan">
 <h3>برنامهٔ پیشنهادی</h3>
@@ -150,7 +219,10 @@ $periods = [1,2,3];
 <p>بازه‌های تاریخ‌دار سامانه، ورود، انتقال و وقفهٔ ثبت‌شده را حفظ می‌کنند. برای اصلاح تاریخ یا تعیین تکلیف هنرجوی بدون سابقهٔ تاریخ‌دار، بازه‌های عضویت و کنارگذاری را با مدرک وارد کنید تا تمام روزهای مورد بررسی پوشش داده شوند.</p>
 <div data-extra-rows></div>
 <button type="button" class="btn secondary small" data-add-row>افزودن بازهٔ عضویت یا کنارگذاری</button>
+<?php $rosterCoverage = $overview[$id]['parts']['roster']; ?>
+<?php if (!$rosterCoverage['extension']): ?>
 <label class="history-choice history-empty"><input type="checkbox" data-empty-roster><span>مدرک نشان می‌دهد این کلاس در این بازه هنرجوی فعال نداشت.</span></label>
+<?php endif; ?>
 <template>
 <div class="history-extra" data-review-row>
 <div class="history-controls">
@@ -165,6 +237,15 @@ $periods = [1,2,3];
 </div>
 </template>
 </details>
+<?php if ($rosterCoverage['extension']): ?>
+<fieldset class="history-fieldset">
+<legend>تمدید فهرست · فقط برای بازه‌های بدون هنرجو</legend>
+<p>اگر در تمام روزهای یک بازه هیچ هنرجوی فعالی وجود نداشت، همان بازه را علامت بزنید و مرجع مدرک مدرسه یا دفتر کلاس را وارد کنید. برای بازهٔ دارای عضو این گزینه را انتخاب نکنید.</p>
+<?php foreach ($rosterCoverage['gaps'] as [$begin,$end]): ?>
+<label class="history-choice history-empty"><input type="checkbox" data-empty-gap="<?=e($begin.'/'.$end)?>"><span><?=e(attendance_confirmation_span($begin,$end))?> · خالی بودن فهرست را با مدرک تأیید می‌کنم.</span></label>
+<?php endforeach; ?>
+</fieldset>
+<?php endif; ?>
 </div>
 </section>
 <?php endforeach; ?>
@@ -183,6 +264,9 @@ $periods = [1,2,3];
 <?php foreach (['both'=>'برنامه و فهرست','timetable'=>'فقط برنامه','roster'=>'فقط فهرست'] as $key=>$label): ?><option value="<?=$key?>" <?=$kind===$key?'selected':''?>><?=e($label)?></option><?php endforeach; ?>
 </select></div></details>
 </div>
+<?php if ($extension): ?>
+<label class="history-choice history-reviewed"><input type="checkbox" name="extension_reviewed" value="yes"><span>تاریخ‌های بدون پوشش در پیش‌نمایش تمدید را جداگانه با شواهد همان تاریخ‌ها بررسی کردم.</span></label>
+<?php endif; ?>
 <label class="history-choice history-reviewed"><input name="reviewed" value="yes" type="checkbox" required><span>ردیف‌های انتخاب‌شده و استثناهای همین بازه را بررسی کردم و درستی آن‌ها را تأیید می‌کنم.</span></label>
 <noscript><p>برای انتخاب ردیف‌های بررسی‌شده و فعال‌سازی، جاوااسکریپت مرورگر را روشن کنید.</p></noscript>
 <button class="btn" type="submit" data-confirm-history disabled>فعال‌سازی ثبت گذشته</button>

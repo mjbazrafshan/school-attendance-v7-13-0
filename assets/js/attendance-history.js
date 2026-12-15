@@ -58,7 +58,11 @@ if (historyForm) {
 
   classes.forEach(section => {
     const saved = draft?.[section.dataset.reviewClass];
-    section.querySelector('[data-empty-roster]').checked = saved?.empty === true;
+    const empty = section.querySelector('[data-empty-roster]');
+    if (empty) empty.checked = saved?.empty === true;
+    section.querySelectorAll('[data-empty-gap]').forEach(box => {
+      box.checked = Array.isArray(saved?.empty_gaps) && saved.empty_gaps.includes(box.dataset.emptyGap);
+    });
     section.querySelectorAll('[data-review-kind]').forEach(group => {
       const key = group.dataset.reviewKind;
       const proposed = [...group.querySelectorAll('[data-key]')];
@@ -102,7 +106,10 @@ if (historyForm) {
       const result = {plan:[], members:[], excluded_plan:[], excluded_members:[], empty:false};
       section.querySelectorAll('[data-review-kind]:not([hidden])').forEach(group => {
         const key = group.dataset.reviewKind;
-        if (key === 'members') result.empty = section.querySelector('[data-empty-roster]').checked;
+        if (key === 'members') {
+          result.empty = section.querySelector('[data-empty-roster]')?.checked === true;
+          result.empty_gaps = [...section.querySelectorAll('[data-empty-gap]:checked')].map(box => box.dataset.emptyGap);
+        }
         group.querySelectorAll('[data-review-row]').forEach(row => {
           if (row.dataset.key) {
             const value = {...JSON.parse(row.dataset.reviewValue), key:row.dataset.key};
