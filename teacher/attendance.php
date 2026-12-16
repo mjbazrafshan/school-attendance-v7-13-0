@@ -32,7 +32,7 @@ try {
         http_response_code(422);
         exit('تاریخ جلسه معتبر نیست یا در آینده است.');
     }
-    $policy = attendance_restrict_to_scheduled_day($pdo);
+    if (!$historical) $policy = attendance_restrict_to_scheduled_day($pdo);
     $backRoute = $historical ? 'teacher/index.php?date='.rawurlencode($date) : 'teacher/index.php';
     $guidance = '';
     $mismatchMessage = 'مغایرت فهرست هنرجویان با ثبت‌های این جلسه. اصلاح متوقف شد. برای بررسی مدارک به مدیر مراجعه کنید.';
@@ -52,10 +52,12 @@ try {
         $scheduleContext = $assignment;
         $assignmentId = (int)$assignment['assignment_id'];
         $route = 'teacher/attendance.php?confirmed_slot='.$slotId.'&date='.rawurlencode($date);
-        $students = attendance_history_roster($pdo,(int)$assignment['class_id'],$date);
-        if ($assignment['cancelled']) $guidance = 'این زنگ با تأیید مدیر لغو شده است.';
-        elseif ($students===null) $guidance = 'نیازمند بررسی فهرست. تا تطبیق مدارک توسط مدیر، ثبت و اصلاح این تاریخ ممکن نیست.';
-        elseif (!$students) $guidance = 'فهرست تأییدشده در این تاریخ هنرجویی ندارد. ثبت حضور و غیاب ممکن نیست.';
+        if (!is_post()) {
+            $students = attendance_history_roster($pdo,(int)$assignment['class_id'],$date);
+            if ($assignment['cancelled']) $guidance = 'این زنگ با تأیید مدیر لغو شده است.';
+            elseif ($students===null) $guidance = 'نیازمند بررسی فهرست. تا تطبیق مدارک توسط مدیر، ثبت و اصلاح این تاریخ ممکن نیست.';
+            elseif (!$students) $guidance = 'فهرست تأییدشده در این تاریخ هنرجویی ندارد. ثبت حضور و غیاب ممکن نیست.';
+        }
     } else {
         $q = $pdo->prepare("SELECT ta.id assignment_id,ta.class_id,c.name class_name,c.code class_code,
             g.name grade_name,m.title major_title,ay.id year_id,ay.name year_name,s.title subject_title
@@ -96,7 +98,7 @@ try {
     $sessionRow = null;
     try {
         if (!$historical) $context = attendance_history_current_slot($pdo,$context,$date);
-        $sessionRow = attendance_bell_session($pdo,$context,$date);
+        if (!$historical || !is_post()) $sessionRow = attendance_bell_session($pdo,$context,$date);
     } catch (AttendanceHistoryError $error) {
         if ($guidance === '') $guidance = $error->getMessage();
     }
@@ -130,10 +132,13 @@ if (is_post()) {
                 || (int)$context['assignment_id']!==$assignmentId) {
                 throw new AttendanceHistoryError('هویت زنگ تغییر کرده است. صفحه را تازه‌سازی کنید.');
             }
-            $roster = attendance_history_roster($pdo,(int)$context['class_id'],$date,true);
-            if ($roster===null) throw new AttendanceHistoryError('نیازمند بررسی فهرست. ثبت یا اصلاح برای این تاریخ مجاز نیست.');
-            if (!$roster) throw new AttendanceHistoryError('فهرست تأییدشده در این تاریخ هنرجویی ندارد.');
-            $rosterIds = array_map('intval',array_column($roster,'id'));
+            // The decision already reviewed the exact roster under this transaction's locks.
+            $ids=$decision['roster_ids'];
+            $params=implode(',',array_fill(0,count($ids),'?'));
+            $q=$pdo->prepare("SELECT id FROM students WHERE id IN ($params) ORDER BY last_name,first_name,id FOR UPDATE");
+            $q->execute($ids);
+            $rosterIds=array_map('intval',$q->fetchAll(PDO::FETCH_COLUMN));
+            if (!attendance_roster_ids_match($ids,$rosterIds)) throw new AttendanceHistoryError($mismatchMessage);
         } else {
             attendance_lock_class($pdo,(int)$assignment['class_id'],(int)$assignment['year_id']);
             $q = $pdo->prepare("SELECT id FROM users WHERE id=? AND role='teacher' AND active=1 FOR UPDATE");
@@ -184,20 +189,34 @@ if (is_post()) {
             || $decision['operation']!==($previous?'correct':'enter'))) {
             throw new AttendanceHistoryError('جلسه تغییر کرده است. صفحه را تازه‌سازی کنید.');
         }
-        $audit = $pdo->prepare($historical
-            ? 'INSERT INTO attendance_change_log(session_id,student_id,old_status,new_status,changed_by,
-                history_policy_id,history_slot_id,session_revision) VALUES(?,?,?,?,?,?,?,?)'
-            : 'INSERT INTO attendance_change_log(session_id,student_id,old_status,new_status,changed_by) VALUES(?,?,?,?,?)');
-        $attribution=$historical ? [$decision['history_policy_id'],$decision['history_slot_id'],$decision['session_revision']+1] : [];
-        $save = $pdo->prepare('INSERT INTO attendance_records(session_id,student_id,status,note,marked_by) VALUES(?,?,?,NULL,?)
-            ON DUPLICATE KEY UPDATE status=VALUES(status),marked_by=VALUES(marked_by),marked_at=CURRENT_TIMESTAMP');
-        $changed = 0;
+        $changes=[];
         foreach ($rosterIds as $studentId) {
-            $status = $statuses[$studentId];
-            if (($previous[$studentId] ?? null) === $status) continue;
-            $save->execute([$sessionId,$studentId,$status,$actor]);
-            $audit->execute([$sessionId,$studentId,$previous[$studentId] ?? null,$status,$actor,...$attribution]);
-            $changed++;
+            $status=$statuses[$studentId];
+            if (($previous[$studentId]??null)!==$status) $changes[$studentId]=$status;
+        }
+        $changed=count($changes);
+        $fields=$historical?',history_policy_id,history_slot_id,session_revision':'';
+        $event=$historical?'(?,?,?,?,?,?,?,?)':'(?,?,?,?,?)';
+        $size=0;
+        // Reuse ordinary single-row statements. Historical batches share a session and revision.
+        foreach (array_chunk($changes,$historical?100:1,true) as $batch) {
+            if ($size!==count($batch)) {
+                $size=count($batch);
+                $values=implode(',',array_fill(0,$size,'(?,?,?,NULL,?)'));
+                $save=$pdo->prepare("INSERT INTO attendance_records(session_id,student_id,status,note,marked_by) VALUES $values
+                    ON DUPLICATE KEY UPDATE status=VALUES(status),marked_by=VALUES(marked_by),marked_at=CURRENT_TIMESTAMP");
+                $values=implode(',',array_fill(0,$size,$event));
+                $audit=$pdo->prepare("INSERT INTO attendance_change_log(session_id,student_id,old_status,new_status,changed_by$fields)
+                    VALUES $values");
+            }
+            $marks=$events=[];
+            foreach ($batch as $studentId=>$status) {
+                array_push($marks,$sessionId,$studentId,$status,$actor);
+                array_push($events,$sessionId,$studentId,$previous[$studentId]??null,$status,$actor);
+                if ($historical) array_push($events,$decision['history_policy_id'],$decision['history_slot_id'],$decision['session_revision']+1);
+            }
+            $save->execute($marks);
+            $audit->execute($events);
         }
         if ($changed) {
             $pdo->prepare('UPDATE attendance_session_revisions SET revision=revision+1,updated_by=? WHERE session_id=?')

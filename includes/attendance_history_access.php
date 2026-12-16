@@ -141,15 +141,16 @@ final class AttendanceHistoryAccess
     }
 
     /** Resolve immutable lesson evidence. A current teacher assignment cannot substitute for it. */
-    private static function slots(PDO $db, int $class, string $from, string $until, bool $lock): array
+    private static function slots(PDO $db, array $classes, string $from, string $until, bool $lock): array
     {
+        $params=implode(',',array_fill(0,count($classes),'?'));
         $q=$db->prepare('SELECT z.id confirmed_id,z.assignment_id,z.subject_id,z.teacher_id,z.co_teacher_id,
                 z.weekday,z.shift,z.period_no,r.id range_id,r.class_id,r.academic_year_id year_id,r.valid_from,r.valid_until,
                 r.evidence_ref,r.change_reason,a.class_id assigned_class,a.subject_id assigned_subject
             FROM attendance_timetable_ranges r JOIN attendance_timetable_slots z ON z.range_id=r.id
             JOIN teaching_assignments a ON a.id=z.assignment_id
-            WHERE r.class_id=? AND r.valid_from<? AND r.valid_until>? ORDER BY z.id'.($lock?' FOR UPDATE':''));
-        $q->execute([$class,$until,$from]);
+            WHERE r.class_id IN ('.$params.') AND r.valid_from<? AND r.valid_until>? ORDER BY z.id'.($lock?' FOR UPDATE':''));
+        $q->execute([...$classes,$until,$from]);
         return $q->fetchAll(PDO::FETCH_ASSOC);
     }
 
@@ -161,30 +162,77 @@ final class AttendanceHistoryAccess
         return $ids;
     }
 
-    private static function evidence(PDO $db, array $slot, string $date, array $ids, bool $lock): array
+    /** One class window, local to this invocation. Never reuse preview data for a write. */
+    private static function lessonFacts(PDO $db,array $classes,array $slots,string $from,string $until,bool $lock): array
+    {
+        $suffix=$lock?' FOR UPDATE':'';
+        $accounts=$cancelled=$bells=$records=$prior=[];
+        $restrict=attendance_restrict_to_scheduled_day($db);
+        if ($slots) {
+            $users=[];
+            foreach ($slots as $slot) foreach (self::teachers($slot) as $id) $users[$id]=true;
+            $ids=implode(',',array_keys($users));
+            $accounts=$db->query("SELECT id,role,active,history_access_epoch FROM users
+                WHERE id IN ($ids) ORDER BY id".$suffix)->fetchAll(PDO::FETCH_UNIQUE|PDO::FETCH_ASSOC);
+            $slotIds=implode(',',array_map('intval',array_column($slots,'confirmed_id')));
+            $q=$db->prepare("SELECT slot_id,lesson_date FROM attendance_timetable_cancellations
+                WHERE slot_id IN ($slotIds) AND lesson_date>=? AND lesson_date<? ORDER BY slot_id,lesson_date".$suffix);
+            $q->execute([$from,$until]);
+            foreach ($q->fetchAll(PDO::FETCH_NUM) as [$id,$date]) $cancelled[$date][$id]=true;
+
+            // Include even a mislinked confirmed slot from another class. Historical slots
+            // have no schedule_id. Filter the same two origins as attendance_bell_session.
+            $params=implode(',',array_fill(0,count($classes),'?'));
+            $q=$db->prepare("SELECT s.id,s.session_date,a.class_id,s.assignment_id,s.session_no,s.schedule_id,
+                    s.confirmed_slot_id,s.lesson_class_id,s.lesson_shift,COALESCE(s.lesson_shift,ts.shift) known_shift,
+                    COALESCE(r.revision,0) revision
+                FROM attendance_sessions s JOIN teaching_assignments a ON a.id=s.assignment_id
+                LEFT JOIN teaching_schedule ts ON ts.id=s.schedule_id AND ts.assignment_id=s.assignment_id AND ts.period_no=s.session_no
+                LEFT JOIN attendance_session_revisions r ON r.session_id=s.id
+                WHERE s.session_date>=? AND s.session_date<? AND (a.class_id IN ($params) OR s.confirmed_slot_id IN ($slotIds))
+                ORDER BY s.id".$suffix);
+            $q->execute([$from,$until,...$classes]);
+            $sessions=[];
+            foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $bells[$row['session_date']][]=$row;
+                $sessions[]=$row['id'];
+            }
+            foreach (array_chunk($sessions,200) as $chunk) {
+                $params=implode(',',array_fill(0,count($chunk),'?'));
+                $q=$db->prepare("SELECT session_id,student_id FROM attendance_records
+                    WHERE session_id IN ($params) ORDER BY session_id,student_id".$suffix);
+                $q->execute($chunk);
+                $records+=$q->fetchAll(PDO::FETCH_GROUP|PDO::FETCH_COLUMN);
+                $prior+=attendance_prior_submissions($db,array_diff($chunk,array_keys($records)),$lock);
+            }
+        }
+        return compact('accounts','cancelled','bells','records','prior','restrict');
+    }
+
+    private static function evidence(array $facts,array $slot,string $date,array $ids): array
     {
         if ((int)$slot['assigned_class']!==(int)$slot['class_id'] || (int)$slot['assigned_subject']!==(int)$slot['subject_id']) {
             return ['code'=>'assignment_conflict'];
         }
-        $suffix=$lock?' FOR UPDATE':'';
-        $q=$db->prepare('SELECT slot_id FROM attendance_timetable_cancellations WHERE slot_id=? AND lesson_date=?'.$suffix);
-        $q->execute([$slot['confirmed_id'],$date]);
-        if ($q->fetchColumn()) return ['code'=>'cancelled'];
-        if (!attendance_slot_editable(attendance_restrict_to_scheduled_day($db),(int)$slot['weekday'],attendance_history_day($date))) {
+        if (isset($facts['cancelled'][$date][$slot['confirmed_id']])) return ['code'=>'cancelled'];
+        if (!attendance_slot_editable($facts['restrict'],(int)$slot['weekday'],attendance_history_day($date))) {
             return ['code'=>'day_restricted'];
         }
         if (!$ids) return ['code'=>'roster_unavailable'];
+        $rows=array_filter($facts['bells'][$date]??[],static fn($r)=>
+            ((int)$r['class_id']===(int)$slot['class_id'] && (int)$r['session_no']===(int)$slot['period_no'])
+            || (int)$r['confirmed_slot_id']===(int)$slot['confirmed_id']);
         try {
-            $session=attendance_bell_session($db,$slot,$date,null,$lock);
+            $session=attendance_match_bell($rows,$slot);
         } catch (AttendanceHistoryError) {
             return ['code'=>'session_conflict'];
         }
         $recorded=[];
         if ($session) {
-            $q=$db->prepare('SELECT student_id FROM attendance_records WHERE session_id=? ORDER BY student_id'.$suffix);
-            $q->execute([$session['id']]);
-            $recorded=$q->fetchAll(PDO::FETCH_COLUMN);
-            if (attendance_roster_mismatch($db,(int)$session['id'],$ids,$recorded,$lock)) return ['code'=>'roster_mismatch'];
+            $recorded=$facts['records'][$session['id']]??[];
+            if ($recorded ? !attendance_roster_ids_match($ids,$recorded) : isset($facts['prior'][$session['id']])) {
+                return ['code'=>'roster_mismatch'];
+            }
         }
         sort($ids,SORT_NUMERIC);
         return ['code'=>'eligible','operation'=>$recorded?'correct':'enter','session_id'=>$session?(int)$session['id']:null,
@@ -192,7 +240,7 @@ final class AttendanceHistoryAccess
     }
 
     /** Keyed by slot:teacher. Includes denial reasons for the preview and teacher UI. */
-    private static function candidates(PDO $db, array $slots, array $ranges, string $date, bool $lock): array
+    private static function candidates(array $facts,array $slots,array $ranges,string $date): array
     {
         $bells=[];
         foreach ($slots as $slot) {
@@ -201,14 +249,12 @@ final class AttendanceHistoryAccess
             }
         }
         $ids=attendance_roster_ids($ranges,$date);
-        $account=$db->prepare('SELECT role,active,history_access_epoch FROM users WHERE id=?'.($lock?' FOR UPDATE':''));
         $pairs=[];
         foreach ($bells as $group) foreach ($group as $slot) {
-            $state=count($group)===1 ? self::evidence($db,$slot,$date,$ids??[],$lock) : ['code'=>'ambiguous_slot'];
+            $state=count($group)===1 ? self::evidence($facts,$slot,$date,$ids??[]) : ['code'=>'ambiguous_slot'];
             $id=(int)$slot['confirmed_id'];
             foreach (self::teachers($slot) as $teacher) {
-                $account->execute([$teacher]);
-                $user=$account->fetch(PDO::FETCH_ASSOC);
+                $user=$facts['accounts'][$teacher]??[];
                 $epoch=filter_var($user['history_access_epoch']??null,FILTER_VALIDATE_INT);
                 $active=$epoch>0 && $user['role']==='teacher' && (int)$user['active']===1;
                 $pairs["$id:$teacher"]=['slot_id'=>$id,'teacher_id'=>$teacher,'subject_id'=>(int)$slot['subject_id'],
@@ -225,27 +271,56 @@ final class AttendanceHistoryAccess
         return $rows;
     }
 
-    private static function grants(PDO $db, array $policy, bool $lock): array
+    private static function grantSets(PDO $db,array $ids,bool $lock): array
     {
-        $q=$db->prepare('SELECT slot_id,teacher_id,access_epoch,expires_at_utc FROM attendance_history_access_grants
-            WHERE policy_id=? ORDER BY slot_id,teacher_id'.($lock?' FOR UPDATE':''));
-        $q->execute([$policy['id']]);
-        $rows=[];
-        foreach ($q->fetchAll(PDO::FETCH_NUM) as [$slot,$teacher,$epoch,$expires]) {
-            $rows["$slot:$teacher"]=[(int)$slot,(int)$teacher,(int)$epoch,$expires];
+        $sets=[];
+        foreach (array_chunk($ids,200) as $chunk) {
+            $params=implode(',',array_fill(0,count($chunk),'?'));
+            $q=$db->prepare("SELECT policy_id,slot_id,teacher_id,access_epoch,expires_at_utc FROM attendance_history_access_grants
+                WHERE policy_id IN ($params) ORDER BY policy_id,slot_id,teacher_id".($lock?' FOR UPDATE':''));
+            $q->execute($chunk);
+            foreach ($q->fetchAll(PDO::FETCH_NUM) as [$id,$slot,$teacher,$epoch,$expires]) {
+                $sets[$id]["$slot:$teacher"]=[(int)$slot,(int)$teacher,(int)$epoch,$expires];
+            }
         }
+        return $sets;
+    }
+
+    private static function checkedGrants(array $policy,array $rows): array
+    {
         if (($policy['mode']==='closed')!==(!$rows) || !hash_equals($policy['grants_sha256'],self::digest(array_values($rows)))) {
             throw new AttendanceHistoryError('مجموعهٔ حقوق تصمیم ناقص یا ناسازگار است.');
         }
         return $rows;
     }
 
-    private static function winner(PDO $db, int $year, int $class, string $day, bool $lock): ?array
+    /** Last covering decision wins. Older rights count only towards explicit reissue. */
+    private static function policies(PDO $db,int $year,int $class,string $from,string $until,bool $lock,bool $history): array
     {
+        $limit=!$history && self::nextDay($from)===$until?' LIMIT 1':'';
         $q=$db->prepare('SELECT * FROM attendance_history_access_policies WHERE class_id=? AND academic_year_id=?
-            AND valid_from<=? AND valid_until>? ORDER BY id DESC LIMIT 1'.($lock?' FOR UPDATE':''));
-        $q->execute([$class,$year,$day,$day]);
-        return $q->fetch(PDO::FETCH_ASSOC) ?: null;
+            AND valid_from<? AND valid_until>? ORDER BY id DESC'.$limit.($lock?' FOR UPDATE':''));
+        $q->execute([$class,$year,$until,$from]);
+        $winners=$seen=$spans=[];
+        foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $p) {
+            $begin=max($from,$p['valid_from']);
+            $end=min($until,$p['valid_until']);
+            for ($day=$begin;$day<$end;$day=self::nextDay($day)) {
+                if (!isset($winners[$day])) {
+                    $winners[$day]=$p;
+                    $spans[$p['id']]=[$begin,$end];
+                }
+            }
+            if ($history) $spans[$p['id']]=[$begin,$end];
+        }
+        $sets=self::grantSets($db,array_keys($spans),$lock);
+        if ($history) foreach ($spans as $id=>[$begin,$end]) {
+            $keys=array_fill_keys(array_keys($sets[$id]??[]),true);
+            for ($day=$begin;$day<$end;$day=self::nextDay($day)) {
+                $seen[$day]=($seen[$day]??[])+$keys;
+            }
+        }
+        return [$winners,$sets,$seen];
     }
 
     private static function status(array $pair, ?array $grant, string $utc): string
@@ -285,8 +360,7 @@ final class AttendanceHistoryAccess
 
     private static function readDecision(PDO $db, int $teacher, int $slot, string $day, ?int $lockedClass=null): array
     {
-        $result=['allowed'=>false,'teacher_id'=>$teacher,'history_slot_id'=>$slot,'lesson_date'=>$day,
-            'history_policy_id'=>null,'operation'=>null,'session_revision'=>null,'session_id'=>null,'expires_at_utc'=>null];
+        $result=self::emptyDecision($teacher,$slot,$day);
         if (!self::validDate($day) || $day>=self::clock($db)[1]) return $result+['code'=>'not_historical'];
         $context=attendance_history_known_slot($db,$slot,$teacher,$day);
         $lock=$lockedClass!==null;
@@ -294,43 +368,111 @@ final class AttendanceHistoryAccess
         $class=(int)$context['class_id'];
         $year=(int)$context['year_id'];
         $until=self::nextDay($day);
-        $pairs=self::candidates($db,self::slots($db,$class,$day,$until,$lock),
-            attendance_roster_review($db,$class,$day,$until,$lock),$day,$lock);
-        $pair=$pairs["$slot:$teacher"]??null;
+        $slots=self::slots($db,[$class],$day,$until,$lock);
+        $ranges=attendance_roster_review($db,$class,$day,$until,$lock);
+        $facts=self::lessonFacts($db,[$class],$slots,$day,$until,$lock);
+        $pairs=self::candidates($facts,$slots,$ranges,$day);
+        [$winners,$sets]=self::policies($db,$year,$class,$day,$until,$lock,false);
         $result+=['class_id'=>$class,'academic_year_id'=>$year];
+        $decision=self::resolve($db,$result,$pairs,$winners,$sets);
+        if ($lock && $decision['allowed']) {
+            $decision['roster_ids']=attendance_roster_ids($ranges,$day);
+        }
+        return $decision;
+    }
+
+    private static function emptyDecision(int $teacher,int $slot,string $day): array
+    {
+        return ['allowed'=>false,'teacher_id'=>$teacher,'history_slot_id'=>$slot,'lesson_date'=>$day,
+            'history_policy_id'=>null,'operation'=>null,'session_revision'=>null,'session_id'=>null,'expires_at_utc'=>null];
+    }
+
+    private static function resolve(PDO $db,array $result,array $pairs,array $winners,array $sets): array
+    {
+        $key=$result['history_slot_id'].':'.$result['teacher_id'];
+        $pair=$pairs[$key]??null;
         if (!$pair || $pair['code']!=='eligible') return $result+['code'=>$pair['code']??'ineligible'];
-        $policy=self::winner($db,$year,$class,$day,$lock);
+        $policy=$winners[$result['lesson_date']]??null;
         if (!$policy) return $result+['code'=>'no_policy'];
         $result['history_policy_id']=(int)$policy['id'];
         try {
-            $grants=self::grants($db,$policy,$lock);
+            $grants=self::checkedGrants($policy,$sets[$policy['id']]??[]);
         } catch (AttendanceHistoryError) {
             return $result+['code'=>'invalid_policy'];
         }
         if (!$grants) return $result+['code'=>'closed'];
-        $grant=$grants["$slot:$teacher"]??null;
+        $grant=$grants[$key]??null;
         $code=self::status($pair,$grant,self::clock($db)[0]);
         $result['expires_at_utc']=$grant[3]??null;
         if ($code!=='allowed') return $result+['code'=>$code];
         return array_replace($result,$pair,['allowed'=>true,'code'=>$code]);
     }
 
+    /** One read snapshot for the week. Completion comes from validated marks, never from a grant. */
+    public static function teacherWeek(PDO $db,int $teacher,DateTimeImmutable $week): array
+    {
+        $db->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        $db->beginTransaction();
+        try {
+            $year=attendance_history_year($db);
+            $today=self::clock($db)[1];
+            $from=$week->format('Y-m-d');
+            $until=min($week->modify('+7 days')->format('Y-m-d'),$today);
+            $q=$db->prepare("SELECT z.id confirmed_id,z.weekday,z.shift,z.period_no,z.subject_label,
+                    r.class_id,r.class_label,r.valid_from,r.valid_until
+                FROM attendance_timetable_slots z JOIN attendance_timetable_ranges r ON r.id=z.range_id
+                JOIN users u ON u.id=? AND u.active=1 AND u.role='teacher'
+                WHERE r.academic_year_id=? AND r.valid_from<? AND r.valid_until>? AND (z.teacher_id=u.id OR z.co_teacher_id=u.id)
+                ORDER BY z.weekday,z.shift,z.period_no,r.class_label");
+            $q->execute([$teacher,$year['id']??null,$until,$from]);
+            $windows=$lessons=$dates=[];
+            foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $slot) {
+                $day=$week->modify('+'.(int)$slot['weekday'].' days')->format('Y-m-d');
+                if ($day>=$today || !attendance_history_in_year($year,$day)
+                    || $day<$slot['valid_from'] || $day>=$slot['valid_until']) continue;
+                $class=(int)$slot['class_id'];
+                $lessons[]=[$day,$slot];
+                $dates[$class][$day]=true;
+            }
+            $classes=array_keys($dates);
+            $byClass=[];
+            if ($classes) {
+                $all=self::slots($db,$classes,$from,$until,false);
+                $facts=self::lessonFacts($db,$classes,$all,$from,$until,false);
+                foreach ($all as $row) $byClass[$row['class_id']][]=$row;
+            }
+            foreach ($dates as $class=>$days) {
+                $slots=$byClass[$class]??[];
+                $ranges=attendance_roster_review($db,$class,$from,$until);
+                [$winners,$sets]=self::policies($db,(int)$year['id'],$class,$from,$until,false,false);
+                foreach ($days as $day=>$_) {
+                    $windows[$class][$day]=[self::candidates($facts,$slots,$ranges,$day),$winners,$sets,
+                        attendance_roster_ids($ranges,$day)===[]];
+                }
+            }
+            $rows=[];
+            foreach ($lessons as [$day,$slot]) {
+                $class=(int)$slot['class_id'];
+                $id=(int)$slot['confirmed_id'];
+                [$pairs,$winners,$sets,$empty]=$windows[$class][$day];
+                $base=self::emptyDecision($teacher,$id,$day)+['class_id'=>$class,'academic_year_id'=>(int)$year['id']];
+                $decision=self::resolve($db,$base,$pairs,$winners,$sets);
+                if (in_array($decision['code'],['ineligible','inactive'],true)) continue;
+                $rows[$day][]=$slot+['decision'=>$decision,'empty'=>$empty,
+                    'completion'=>$pairs["$id:$teacher"]['operation']??null];
+            }
+            $db->commit();
+            return $rows;
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            throw $e;
+        }
+    }
+
     private static function matches(array $input, array $pair): bool
     {
         return ($input['subjects']==='*' || in_array($pair['subject_id'],$input['subjects'],true))
             && ($input['teachers']==='*' || in_array($pair['teacher_id'],$input['teachers'],true));
-    }
-
-    /** Explicit regrant is required even if a revoked/expired pair disappeared from the latest snapshot. */
-    private static function historicalPairs(PDO $db, int $class, string $day): array
-    {
-        $q=$db->prepare('SELECT DISTINCT g.slot_id,g.teacher_id FROM attendance_history_access_policies p
-            JOIN attendance_history_access_grants g ON g.policy_id=p.id
-            WHERE p.class_id=? AND p.valid_from<=? AND p.valid_until>?');
-        $q->execute([$class,$day,$day]);
-        $keys=[];
-        foreach ($q->fetchAll(PDO::FETCH_NUM) as [$slot,$teacher]) $keys["$slot:$teacher"]=true;
-        return $keys;
     }
 
     private static function change(array $input, array $pairs, array $old, array $seen, string $utc): array
@@ -392,17 +534,20 @@ final class AttendanceHistoryAccess
         $reduction=false;
         $preserved=0;
         foreach ($classes as $class) {
-            $slots=self::slots($db,$class,$from,$until,$lock);
+            $slots=self::slots($db,[$class],$from,$until,$lock);
             $ranges=attendance_roster_review($db,$class,$from,$until,$lock);
             $evidence=self::digest([$slots,$ranges]);
+            $facts=self::lessonFacts($db,[$class],$slots,$from,$until,$lock);
+            [$winners,$sets,$history]=$legacy ? [[],[],[]] :
+                self::policies($db,(int)$year['id'],$class,$from,$until,$lock,$input['action']==='add');
             $basis[$class]=[$evidence];
             $number=0;
             for ($day=$from;$day<$until;$day=self::nextDay($day)) {
-                $pairs=self::candidates($db,$slots,$ranges,$day,$lock);
-                $winner=$legacy?null:self::winner($db,(int)$year['id'],$class,$day,$lock);
+                $pairs=self::candidates($facts,$slots,$ranges,$day);
+                $winner=$winners[$day]??null;
                 if (!$pairs && !$winner) continue;
-                $old=$winner?self::grants($db,$winner,$lock):[];
-                $seen=$winner && $input['action']==='add'?self::historicalPairs($db,$class,$day):[];
+                $old=$winner?self::checkedGrants($winner,$sets[$winner['id']]??[]):[];
+                $seen=$history[$day]??[];
                 $prior=self::digest([$today,$year,$class,$day,$winner,$old,$evidence,$pairs,$seen]);
                 $basis[$class][]=$prior;
                 $change=self::change($legacy?array_replace($input,['action'=>'add']):$input,$pairs,$old,$seen,$utc);
@@ -484,11 +629,12 @@ final class AttendanceHistoryAccess
         $found=$q->fetchAll(PDO::FETCH_ASSOC);
         if (!$found) return [];
         if (count($found)!==count($rows)) throw new AttendanceHistoryError('تعداد قطعه‌های درخواست یکسان نیست.');
+        $sets=self::grantSets($db,array_column($found,'id'),true);
         foreach ($found as $i=>$stored) {
             foreach ($rows[$i] as $field=>$value) {
                 if ($stored[$field]!==$value) throw new AttendanceHistoryError('درخواست قبلی با پیش‌نمایش یکسان نیست.');
             }
-            if (array_values(self::grants($db,$stored,true))!==$this->preview['segments'][$i]['grants']) {
+            if (array_values(self::checkedGrants($stored,$sets[$stored['id']]??[]))!==$this->preview['segments'][$i]['grants']) {
                 throw new AttendanceHistoryError('حقوق ثبت‌شده با درخواست یکسان نیست.');
             }
         }
@@ -499,14 +645,36 @@ final class AttendanceHistoryAccess
     {
         $columns=implode(',',array_keys($rows[0]));
         $values=implode(',',array_fill(0,count($rows[0]),'?'));
-        $policy=$db->prepare("INSERT INTO attendance_history_access_policies ($columns,created_at_utc) VALUES ($values,UTC_TIMESTAMP(6))");
-        $grant=$db->prepare('INSERT INTO attendance_history_access_grants
-            (policy_id,slot_id,teacher_id,access_epoch,expires_at_utc) VALUES (?,?,?,?,?)');
-        foreach ($rows as $i=>$row) {
-            $policy->execute(array_values($row));
-            $id=$db->lastInsertId();
-            foreach ($this->preview['segments'][$i]['grants'] as $tuple) $grant->execute([$id,...$tuple]);
+        foreach (array_chunk($rows,100) as $batch) {
+            $tuples=implode(',',array_fill(0,count($batch),"($values,UTC_TIMESTAMP(6))"));
+            $db->prepare("INSERT INTO attendance_history_access_policies ($columns,created_at_utc) VALUES $tuples")
+                ->execute(array_merge(...array_map('array_values',$batch)));
         }
+        // Never assume consecutive auto-increment IDs. Verify every segment again in existing().
+        $q=$db->prepare('SELECT class_id,segment_no,id FROM attendance_history_access_policies
+            WHERE request_id=? ORDER BY class_id,segment_no FOR UPDATE');
+        $q->execute([$this->requestId]);
+        $ids=[];
+        foreach ($q->fetchAll(PDO::FETCH_NUM) as [$class,$number,$id]) $ids[$class][$number]=$id;
+        $batch=[];
+        foreach ($this->preview['segments'] as $s) {
+            $id=$ids[$s['class']][$s['number']]??throw new AttendanceHistoryError('قطعهٔ تصمیم پیدا نشد.');
+            foreach ($s['grants'] as $tuple) {
+                $batch[]=[$id,...$tuple];
+                if (count($batch)===200) {
+                    self::insertGrants($db,$batch);
+                    $batch=[];
+                }
+            }
+        }
+        if ($batch) self::insertGrants($db,$batch);
+    }
+
+    private static function insertGrants(PDO $db,array $batch): void
+    {
+        $values=implode(',',array_fill(0,count($batch),'(?,?,?,?,?)'));
+        $db->prepare("INSERT INTO attendance_history_access_grants
+            (policy_id,slot_id,teacher_id,access_epoch,expires_at_utc) VALUES $values")->execute(array_merge(...$batch));
     }
 
     private function compareLegacy(PDO $db): array

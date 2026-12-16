@@ -58,8 +58,14 @@ function attendance_bell_session(PDO $pdo, array $slot, string $date, ?int $expl
         WHERE s.session_date=? AND ((a.class_id=? AND s.session_no=?) OR s.schedule_id=? OR s.confirmed_slot_id=?)
         ORDER BY s.id'.($lock ? ' FOR UPDATE' : ''));
     $q->execute([$date,$slot['class_id'],$slot['period_no'],$slot['schedule_id'] ?? null,$slot['confirmed_id'] ?? null]);
+    return attendance_match_bell($q,$slot,$explicit);
+}
+
+/** Shared identity check for single-session reads and class-window reads. */
+function attendance_match_bell(iterable $rows,array $slot,?int $explicit=null): ?array
+{
     $match = null;
-    foreach ($q as $row) {
+    foreach ($rows as $row) {
         $sameOrigin = ($row['schedule_id'] !== null && (int)$row['schedule_id'] === (int)($slot['schedule_id'] ?? 0))
             || ($row['confirmed_slot_id'] !== null && (int)$row['confirmed_slot_id'] === (int)($slot['confirmed_id'] ?? 0));
         if (!$sameOrigin && $row['known_shift'] !== null && $row['known_shift'] !== $slot['shift']) continue;

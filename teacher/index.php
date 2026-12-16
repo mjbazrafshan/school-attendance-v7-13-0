@@ -62,24 +62,19 @@ $year = attendance_history_year($pdo);
 $historicalWeek = [];
 if ($year && $year['starts_on'] && $week <= $now) {
     require_once __DIR__.'/../includes/attendance_history_access.php';
-    $q = $pdo->prepare('SELECT z.id confirmed_id,z.assignment_id,z.weekday,z.shift,z.period_no,z.subject_label,
-        r.class_id,r.class_label,r.valid_from,r.valid_until
-        FROM attendance_timetable_slots z JOIN attendance_timetable_ranges r ON r.id=z.range_id
-        WHERE r.academic_year_id=? AND r.valid_from<? AND r.valid_until>? AND (z.teacher_id=? OR z.co_teacher_id=?)
-        ORDER BY z.weekday,z.shift,z.period_no,r.class_label');
-    $q->execute([$year['id'],$week->modify('+7 days')->format('Y-m-d'),$week->format('Y-m-d'),$user['id'],$user['id']]);
-    foreach ($q as $slot) {
-        $day = $week->modify('+'.(int)$slot['weekday'].' days')->format('Y-m-d');
-        if ($day >= $today || $day < $slot['valid_from'] || $day >= $slot['valid_until']) continue;
-        $decision=AttendanceHistoryAccess::decision($pdo,(int)$user['id'],(int)$slot['confirmed_id'],$day);
-        if ($decision['code']==='ineligible') continue;
+    $lessons=AttendanceHistoryAccess::teacherWeek($pdo,(int)$user['id'],$week);
+    foreach ($lessons as $day=>$rows) foreach ($rows as $slot) {
+        $decision=$slot['decision'];
         $state=attendance_teacher_status($pdo,$decision);
         $canOpen=$decision['allowed'] || in_array($decision['code'],['expired','closed','not_granted','no_policy','epoch_changed'],true);
-        if ($decision['code']==='roster_unavailable' && attendance_history_roster($pdo,(int)$slot['class_id'],$day)===[]) {
-            $state='بدون هنرجو در این تاریخ';
-        }
-        $historicalWeek[$day][]=$slot+['state'=>$state,'can_open'=>$canOpen,
-            'label'=>$decision['allowed']?($decision['operation']==='enter'?'ثبت‌نشده':'ثبت‌شده'):'فقط مشاهده'];
+        if ($decision['code']==='roster_unavailable' && $slot['empty']) $state='بدون هنرجو در این تاریخ';
+        $label=match ($slot['completion']) {
+            'correct'=>'ثبت‌شده',
+            'enter'=>'ثبت‌نشده',
+            default=>'',
+        };
+        if (!$decision['allowed'] && $label!=='') $state='فقط مشاهده · '.$state;
+        $historicalWeek[$day][]=$slot+['state'=>$state,'can_open'=>$canOpen,'label'=>$label];
     }
 }
 
@@ -109,7 +104,7 @@ foreach(admin_permission_catalog() as $permissionKey=>$permission){
 <?php foreach ($historicalWeek as $day=>$slots): foreach ($slots as $slot): ?>
 <tr><td><?=e(school_day_label((int)$slot['weekday']).' · '.jalali_date_display($day))?></td><td><?=e($slot['class_label'].' · '.$slot['subject_label'])?></td>
 <td><?=e(school_shift_label($slot['shift']).' · '.session_period_label((int)$slot['period_no']))?></td>
-<td><?php if ($slot['can_open']): ?><a href="<?=e(url('teacher/attendance.php?confirmed_slot='.$slot['confirmed_id'].'&date='.$day))?>"><?=e($slot['label'])?></a> · <?php endif; ?><?=e($slot['state'])?></td></tr>
+<td><?php if ($slot['can_open']): ?><a href="<?=e(url('teacher/attendance.php?confirmed_slot='.$slot['confirmed_id'].'&date='.$day))?>"><?=e($slot['label'])?></a> · <?php elseif ($slot['label']!==''): ?><?=e($slot['label'])?> · <?php endif; ?><?=e($slot['state'])?></td></tr>
 <?php endforeach; endforeach; ?>
 </tbody></table></div>
 <?php elseif ($week < $thisWeek): ?>

@@ -84,6 +84,8 @@ function r34_teacher(PDO $db,string $address,string $temp): void
         stab_check(str_contains($teacher->request($path)[1],'۱۴۰۴/۰۷/۰۱') && !str_contains($co->request($path)[1],'id="attendance-form"')
             && !str_contains($teacher->request($other)[1],'id="attendance-form"')
             && $teacher->request($other,$initial)[0]===302 && $marks()===$before,'R3.4 first Mehr only selected subject and teacher');
+        stab_check(str_contains(html_entity_decode($co->request($week)[1]),$path.'">ثبت‌نشده</a> · فقط مشاهده'),
+            'R3.5-A unmarked lesson identifiable without a grant');
         $grant([2],['action'=>'extend','expires_at_utc'=>null]);
         $policy=$grant([3])['policy_ids'][0];
         $teacher->request($path,$initial+['history_policy_id'=>0,'history_slot_id'=>$second]);
@@ -119,6 +121,8 @@ function r34_teacher(PDO $db,string $address,string $temp): void
             && str_contains($view,$actor===2?'غایب':'تأخیر') && !str_contains($view,'id="attendance-form"')
             && str_contains($co->request($week)[1],'فقط مشاهده') && str_contains($teacher->request($path)[1],'id="attendance-form"'),
             'R3.4 withdrawal after GET refuses POST, keeps prior marks readable and other grant usable');
+        $recorded=static fn()=>str_contains(html_entity_decode($co->request($week)[1]),$path.'">ثبت‌شده</a> · فقط مشاهده');
+        stab_check($recorded(),'R3.5-A recorded lesson stays identified after withdrawal');
         $expiry=$db->query('SELECT UTC_TIMESTAMP(6)+INTERVAL 4 SECOND')->fetchColumn();
         $grant([3],['regrant'=>true,'expires_at_utc'=>$expiry]);
         $payload=$form($co,'2','present');
@@ -127,13 +131,62 @@ function r34_teacher(PDO $db,string $address,string $temp): void
         stab_check($marks()===$before && str_contains($view,'مهلت ثبت') && str_contains($view,'003401')
             && !str_contains($view,'id="attendance-form"') && str_contains($co->request($week)[1],'مهلت ثبت'),
             'R3.4 expiry during lock wait keeps existing session read-only with no changes');
+        stab_check($recorded(),'R3.5-A recorded lesson stays identified after expiry');
         $grant([2],['subjects'=>[2]]);
         stab_check(str_contains($co->request($path)[1],'مهلت ثبت') && str_contains($teacher->request($other)[1],'id="attendance-form"'),
             'R3.4 unrelated grant preserves expiration reason');
+        foreach ([2,3] as $actorId) {
+            $weekRows=AttendanceHistoryAccess::teacherWeek($db,$actorId,new DateTimeImmutable('2025-09-20'));
+            $items=$weekRows[$day]??[];
+            stab_check(count($items)===($actorId===2?2:1),'R3.5-A weekly access follows historical assignment');
+            foreach ($items as $item) {
+                $single=AttendanceHistoryAccess::decision($db,$actorId,(int)$item['confirmed_id'],$day);
+                stab_check($single===$item['decision'],'R3.5-A weekly and single decisions agree including session, epoch and expiry');
+            }
+        }
         $co->request($path,$payload);
         stab_check($marks()===$before && $finance===$snapshot($tables),'R3.4 no stale overwrite or change to any finance table including seeded balance');
+        r35_batches($db);
     } finally {
         proc_terminate($mirror);
         proc_close($mirror);
     }
+}
+
+/** 35 teaching weeks cross both batch boundaries, with deliberately non-contiguous policy IDs. */
+function r35_batches(PDO $db): void
+{
+    $from='2025-09-27';
+    $until=(new DateTimeImmutable($from))->modify('+35 weeks')->format('Y-m-d');
+    $db->exec("INSERT INTO attendance_timetable_ranges(class_id,academic_year_id,class_label,valid_from,valid_until,evidence_ref,change_reason,confirmed_by)
+        VALUES(34,34,'Mehr','$from','$until','Synthetic','Batch',1)");
+    $range=(int)$db->lastInsertId();
+    for ($weekday=0;$weekday<6;$weekday++) {
+        $db->exec("INSERT INTO attendance_timetable_slots(range_id,assignment_id,subject_id,subject_label,teacher_id,co_teacher_id,weekday,shift,period_no)
+            VALUES($range,3401,1,'One',2,3,$weekday,'morning',1)");
+    }
+    $db->exec("INSERT INTO attendance_roster_ranges(class_id,academic_year_id,valid_from,valid_until,evidence_ref,change_reason,confirmed_by)
+        VALUES(34,34,'$from','$until','Synthetic','Batch',1);
+        INSERT INTO attendance_roster_intervals(range_id,student_id,valid_from,valid_until)
+        VALUES(LAST_INSERT_ID(),3401,'$from','$until')");
+    $input=['classes'=>[34],'subjects'=>'*','teachers'=>'*','from'=>$from,'until'=>$until,
+        'reason'=>'Synthetic','evidence_ref'=>'Batch','action'=>'add'];
+    $plan=AttendanceHistoryAccess::preview($db,1,$input);
+    $increment=(int)$db->query('SELECT @@SESSION.auto_increment_increment')->fetchColumn();
+    try {
+        $db->exec('SET SESSION auto_increment_increment=3');
+        $receipt=$plan->apply($db,1);
+    } finally {
+        $db->exec("SET SESSION auto_increment_increment=$increment");
+    }
+    $ids=$receipt['policy_ids'];
+    stab_check(count($ids)===210 && $ids[1]-$ids[0]>1 && $plan->apply($db,1)===$receipt,
+        'R3.5-A 210 decisions replay exactly across non-contiguous batches');
+    $again=AttendanceHistoryAccess::preview($db,1,$input)->preview;
+    stab_check($again['segments']===[] && $again['preserved']===420,'R3.5-A all 420 teacher and co-teacher rights survive a repeat preview');
+    $close=AttendanceHistoryAccess::preview($db,1,['action'=>'close']+$input);
+    $close->apply($db,1,true);
+    $again=AttendanceHistoryAccess::preview($db,1,$input)->preview;
+    stab_check(!$again['segments'] && !$again['preserved'] && count($again['issues'])===210,
+        'R3.5-A bulk closure shadows every earlier right without implicit reissue');
 }
