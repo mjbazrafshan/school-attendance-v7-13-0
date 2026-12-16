@@ -2,7 +2,7 @@
 require __DIR__.'/../includes/app.php';
 require_once __DIR__.'/../includes/attendance_confirmation.php';
 $admin = require_real_admin();
-$pageTitle = 'فعال‌سازی ثبت حضور و غیاب گذشته';
+$pageTitle = 'بررسی برنامه و فهرست کلاس‌های گذشته';
 $view = match ($_GET['view'] ?? '') {
     'cancellations' => 'cancellations',
     'ranges' => 'ranges',

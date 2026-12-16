@@ -325,7 +325,8 @@ final class AttendanceHistoryAccess
 
     private static function change(array $input, array $pairs, array $old, array $seen, string $utc): array
     {
-        $new=$added=$removed=$extended=$expired=$blocked=[];
+        $new=$added=$removed=$extended=$expired=$blocked=$reissued=[];
+        $preserved=0;
         $expiry=$input['expires_at_utc'];
         $action=$input['action'];
         if (array_diff_key($old,$pairs)) throw new AttendanceHistoryError('زنگ تصمیم قبلی با شواهد تطبیق ندارد.');
@@ -342,12 +343,15 @@ final class AttendanceHistoryAccess
                 if ($selected && $action==='extend' && $grant[3]!==null && ($expiry===null || $grant[3]<$expiry)) {
                     $extended[]=[$grant[0],$grant[1],$grant[3],$expiry];
                     $grant[3]=$expiry;
+                } else {
+                    ++$preserved;
                 }
                 $new[]=$grant;
                 continue;
             }
             if ($selected && $action==='add' && $pair['code']==='eligible'
                 && (!isset($seen[$key]) || $input['regrant'])) {
+                if (isset($seen[$key])) $reissued[]=$key;
                 $new[]=$added[]=[$pair['slot_id'],$pair['teacher_id'],$pair['access_epoch'],$expiry];
                 continue;
             }
@@ -359,7 +363,7 @@ final class AttendanceHistoryAccess
             }
         }
         $grants=self::ordered($new);
-        return compact('grants','added','removed','extended','expired','blocked');
+        return compact('grants','added','removed','extended','expired','blocked','preserved','reissued');
     }
 
     /** Day-sized, non-overlapping segments never extend a weekly slot into a different evidence window. */
@@ -376,6 +380,7 @@ final class AttendanceHistoryAccess
         }
         $segments=$issues=$basis=[];
         $reduction=false;
+        $preserved=0;
         foreach ($classes as $class) {
             $slots=self::slots($db,$class,$from,$until,$lock);
             $ranges=attendance_roster_review($db,$class,$from,$until,$lock);
@@ -391,6 +396,7 @@ final class AttendanceHistoryAccess
                 $prior=self::digest([$today,$year,$class,$day,$winner,$old,$evidence,$pairs,$seen]);
                 $basis[$class][]=$prior;
                 $change=self::change($legacy?array_replace($input,['action'=>'add']):$input,$pairs,$old,$seen,$utc);
+                $preserved+=$change['preserved'];
                 if ($change['blocked'] || $change['expired']) {
                     $issues[]=['class'=>$class,'day'=>$day,'blocked'=>$change['blocked'],'expired'=>$change['expired']];
                 }
@@ -404,7 +410,7 @@ final class AttendanceHistoryAccess
             }
         }
         return ['year'=>(int)$year['id'],'today'=>$today,'basis'=>self::digest($basis),'segments'=>$segments,
-            'issues'=>$issues,'requires_confirmation'=>$reduction];
+            'preserved'=>$preserved,'issues'=>$issues,'requires_confirmation'=>$reduction];
     }
 
     public static function preview(PDO $db, int $actor, array $input): self

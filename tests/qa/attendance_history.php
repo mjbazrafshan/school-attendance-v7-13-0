@@ -527,6 +527,8 @@ function att_test_request(string $address,PDO $pdo): void
     att_test_identity($pdo,$admin,$teacher,$lesson,$state);
     att_test_empty_sessions($pdo,$admin,$teacher,$lesson,$state);
     r32_integrity($pdo,$lesson,$legacySlot);
+    require_once __DIR__.'/attendance_r33.php';
+    r33_admin($pdo,$admin,$teacher,$lesson,$state);
 }
 
 function att_test_identity(PDO $pdo, SecHttp $admin, SecHttp $teacher, string $lesson, callable $state): void
@@ -811,7 +813,8 @@ try {
             (1,'0101','Present','Student',1,1),(2,'0102','Former','Student',2,0),(3,'0103','Late','Student',1,1),
             (4,'0104','Other','Student',2,1)");
     sec_copy_webroot($root,"$temp/app");
-    foreach (['admin/class_report.php','admin/missing_attendance.php','admin/academic_years.php','admin/attendance_history.php','admin/reports.php','admin/export_report.php',
+    foreach (['admin/attendance_access.php','includes/attendance_access_admin.php','includes/attendance_history_access.php',
+        'assets/css/attendance-access.css','assets/js/attendance-access.js','admin/class_report.php','admin/missing_attendance.php','admin/academic_years.php','admin/attendance_history.php','admin/reports.php','admin/export_report.php',
         'admin/report_lib.php','teacher/index.php','teacher/attendance.php','includes/attendance_confirmation.php','includes/attendance_confirmation_view.php','assets/js/attendance-history.js'] as $name) {
         $path = "$temp/app/$name";
         if (!is_dir(dirname($path))) mkdir(dirname($path),0700,true);

@@ -1,0 +1,167 @@
+<?php
+declare(strict_types=1);
+
+require_once __DIR__.'/attendance_history_access.php';
+
+const HISTORY_ACTIONS=['add'=>'افزودن مجوز','extend'=>'تمدید','revoke'=>'لغو انتخابی','close'=>'بستن کامل'];
+const HISTORY_FILTERS=['classes'=>'کلاس‌ها','subjects'=>'درس‌ها','teachers'=>'دبیران'];
+
+function history_choices(PDO $db,int $year): array
+{
+    $q=$db->prepare('SELECT c.id,c.name class_name,g.name grade_name,m.title major_title
+        FROM school_classes c JOIN grades g ON g.id=c.grade_id JOIN majors m ON m.id=c.major_id
+        WHERE c.academic_year_id=? ORDER BY g.sort_order,m.title,c.name,c.id');
+    $q->execute([$year]);
+    $choices=['classes'=>[],'subjects'=>[],'teachers'=>[]];
+    foreach ($q as $row) $choices['classes'][$row['id']]=school_class_label($row);
+    $q=$db->prepare("SELECT z.id,r.class_id,z.subject_id,z.subject_label,u.id teacher,
+            CONCAT(u.first_name,' ',u.last_name) teacher_name,r.valid_from,r.valid_until,z.weekday,z.shift,z.period_no
+        FROM attendance_timetable_ranges r JOIN attendance_timetable_slots z ON z.range_id=r.id
+        JOIN users u ON u.id IN (z.teacher_id,z.co_teacher_id)
+        WHERE r.academic_year_id=? ORDER BY z.id,u.id");
+    $q->execute([$year]);
+    $pairs=[];
+    foreach ($q as $row) {
+        $choices['subjects'][$row['subject_id']]=$row['subject_label'];
+        $choices['teachers'][$row['teacher']]=$row['teacher_name'];
+        $pairs[$row['id'].':'.$row['teacher']]=$row;
+    }
+    foreach (['subjects','teachers'] as $field) asort($choices[$field]);
+    return [$choices,$pairs];
+}
+
+function history_selection(array $values,array $choices): array
+{
+    $selection=[];
+    foreach (HISTORY_FILTERS as $field=>$label) {
+        $ids=$values[$field]??null;
+        if (!is_array($ids) || !$ids || !array_is_list($ids)) throw new AttendanceHistoryError("از بخش $label حداقل یک مورد انتخاب کنید.");
+        foreach ($ids as $id) {
+            if (!is_string($id) || !isset($choices[$field][$id])) throw new AttendanceHistoryError('انتخاب‌ها تغییر کرده‌اند. صفحه را تازه کنید.');
+            $selection[$field][(int)$id]=$choices[$field][$id];
+        }
+    }
+    return $selection;
+}
+
+function history_pair_label(array $row,array $classes): string
+{
+    return $classes[$row['class_id']].' · '.$row['subject_label'].' · '.$row['teacher_name'].' · '.
+        school_slot_label((int)$row['weekday'],$row['shift'],(int)$row['period_no']);
+}
+
+function history_preview_admin(PDO $db,int $actor,array $year,array $choices,array $pairs,array $values): array
+{
+    $action=$values['operation']??'';
+    $start=attendance_history_date($values['from']??null);
+    $last=attendance_history_date($values['last']??null);
+    $end=attendance_history_year_end($year['starts_on']);
+    if (!is_string($action) || !isset(HISTORY_ACTIONS[$action]) || ($values['year']??null)!==(string)$year['id']) {
+        throw new AttendanceHistoryError('سال یا نوع عملیات تغییر کرده است. صفحه را تازه کنید.');
+    }
+    if (!$start || !$last || $start<$year['starts_on'] || $last>=$end || $last>=date('Y-m-d') || $last<$start) {
+        throw new AttendanceHistoryError('تاریخ‌ها را از آغاز سال تحصیلی تا دیروز و به ترتیب انتخاب کنید.');
+    }
+    $until=(new DateTimeImmutable($last))->modify('+1 day')->format('Y-m-d');
+    $selected=history_selection($values,$choices);
+    $input=['action'=>$action,'from'=>$start,'until'=>$until,'reason'=>HISTORY_ACTIONS[$action].' برای ثبت و اصلاح حضور گذشته',
+        'evidence_ref'=>'برنامه و فهرست تأییدشدهٔ مدرسه · '.jalali_date_display($start).' تا '.jalali_date_display($last)];
+    foreach ($selected as $field=>$items) {
+        $input[$field]=count($items)===count($choices[$field])?'*':array_keys($items);
+    }
+    if ($action==='close' && ($input['teachers']!=='*' || $input['subjects']!=='*')) {
+        throw new AttendanceHistoryError('برای بستن دسترسی کلاس، همهٔ درس‌ها و دبیران را انتخاب کنید.');
+    }
+    $deadline='';
+    if (in_array($action,['add','extend'],true)) {
+        $limit=match($values['duration']??'') {
+            'open'=>null,
+            'year'=>(new DateTimeImmutable($end))->modify('-1 day')->format('Y-m-d'),
+            'date'=>attendance_history_date($values['deadline']??null) ?: throw new AttendanceHistoryError('تاریخ مهلت را انتخاب کنید.'),
+            default=>throw new AttendanceHistoryError('مهلت ثبت را انتخاب کنید.')
+        };
+        if ($limit!==null && ($limit<date('Y-m-d') || $limit>=$end)) {
+            throw new AttendanceHistoryError('مهلت را از امروز تا پایان سال تحصیلی انتخاب کنید.');
+        }
+        $input['expires_at_utc']=$limit===null?null:(new DateTimeImmutable($limit,new DateTimeZone('Asia/Tehran')))
+            ->modify('+1 day')->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s.u');
+        $deadline=$limit===null?'تا زمان لغو':'تا پایان '.jalali_date_display($limit);
+    }
+    if ($action==='add') $input['regrant']=($values['regrant']??'')==='yes';
+
+    $plan=AttendanceHistoryAccess::preview($db,$actor,$input);
+    $preview=$plan->preview;
+    if ($preview['year']!==(int)$year['id']) throw new AttendanceHistoryError('سال جاری تغییر کرد. دوباره بررسی کنید.');
+    $counts=['جدید'=>0,'محفوظ'=>$preview['preserved'],'غیرقابل اجرا'=>0,'تمدید'=>0,'لغو'=>0,'اعطای مجدد'=>0];
+    $warnings=$changes=$covered=[];
+    foreach ($pairs as $row) {
+        if (!isset($selected['classes'][$row['class_id']],$selected['subjects'][$row['subject_id']],$selected['teachers'][$row['teacher']])) continue;
+        $first=max($start,$row['valid_from']);
+        $offset=((int)$row['weekday']-attendance_history_day($first)+7)%7;
+        if ((new DateTimeImmutable($first))->modify("+$offset days")->format('Y-m-d')<min($until,$row['valid_until'])) {
+            $covered[$row['class_id']]=true;
+        }
+    }
+    foreach (array_diff_key($selected['classes'],$covered) as $name) {
+        $warnings[]=$name.' — زنگ تأییدشده‌ای برای این انتخاب در بازه پیدا نشد.';
+    }
+    $errors=['roster_unavailable'=>'فهرست کلاس ناقص یا خالی است','roster_mismatch'=>'فهرست با جلسهٔ ثبت‌شده نمی‌خواند',
+        'inactive'=>'حساب دبیر فعال نیست یا نقش دبیر ندارد','cancelled'=>'این زنگ لغو شده است','day_restricted'=>'روز برگزاری مجاز نیست',
+        'assignment_conflict'=>'تخصیص درس نیاز به بررسی دارد','session_conflict'=>'جلسهٔ متعارض دارد','ambiguous_slot'=>'برنامهٔ تکراری دارد',
+        'expired'=>'مجوز منقضی شده است','previously_removed'=>'مجوز قبلاً لغو شده است','epoch_changed'=>'مجوز قبلی حساب معتبر نیست',
+        'not_granted'=>'مجوزی برای این انتخاب وجود ندارد'];
+    foreach ($preview['issues'] as $issue) foreach ($issue['blocked'] as $key=>$code) {
+        ++$counts['غیرقابل اجرا'];
+        $warnings[]=jalali_date_display($issue['day']).' · '.history_pair_label($pairs[$key],$choices['classes']).' — '.($errors[$code]??'نیاز به بررسی دارد');
+    }
+    foreach ($preview['segments'] as $segment) {
+        foreach (['added'=>'جدید','removed'=>'لغو','extended'=>'تمدید'] as $kind=>$label) {
+            foreach ($segment[$kind] as [$slot,$teacher]) {
+                $key="$slot:$teacher";
+                $type=in_array($key,$segment['reissued'],true)?'اعطای مجدد':$label;
+                ++$counts[$type];
+                $changes[]=$type.' · '.jalali_date_display($segment['from']).' · '.history_pair_label($pairs[$key],$choices['classes']);
+            }
+        }
+    }
+    return compact('plan','action','start','last','deadline','selected','counts','warnings','changes');
+}
+
+/** One row per historical right and lesson date. The decision service resolves its current state. */
+function history_status_page(PDO $db,int $year,int $offset,?int $class,?string $from,?string $last): array
+{
+    $params=[$year];
+    $where='';
+    foreach (['p.class_id=?'=>$class,'p.valid_from>=?'=>$from,'p.valid_from<=?'=>$last] as $clause=>$value) {
+        if ($value===null) continue;
+        $where.=' AND '.$clause;
+        $params[]=$value;
+    }
+    $q=$db->prepare('SELECT DISTINCT p.valid_from,g.slot_id,g.teacher_id FROM attendance_history_access_policies p
+        JOIN attendance_history_access_grants g ON g.policy_id=p.id WHERE p.academic_year_id=?'.$where.'
+        ORDER BY p.valid_from DESC,g.slot_id,g.teacher_id LIMIT 21 OFFSET '.$offset);
+    $q->execute($params);
+    $rows=$q->fetchAll();
+    foreach ($rows as &$row) {
+        $d=AttendanceHistoryAccess::decision($db,(int)$row['teacher_id'],(int)$row['slot_id'],$row['valid_from']);
+        $row['state']=match($d['code']) {
+            'allowed'=>'فعال','expired'=>'منقضی','closed','not_granted','epoch_changed'=>'لغوشده',
+            'cancelled'=>'زنگ لغوشده',default=>'غیرقابل ثبت'
+        };
+        $row['limit']=$d['expires_at_utc'] ? jalali_date_display((new DateTimeImmutable($d['expires_at_utc'],new DateTimeZone('UTC')))
+            ->setTimezone(new DateTimeZone('Asia/Tehran'))->modify('-1 second')->format('Y-m-d')) : 'تا زمان لغو';
+    }
+    return $rows;
+}
+
+function history_decisions_page(PDO $db,int $year,int $offset): array
+{
+    $q=$db->prepare("SELECT p.request_id,p.reason,p.evidence_ref,p.origin,MIN(p.created_at_utc) created,
+        MIN(p.valid_from) first_day,MAX(p.valid_until) until_day,COUNT(DISTINCT p.class_id) classes,
+        CONCAT(u.first_name,' ',u.last_name) actor
+        FROM attendance_history_access_policies p LEFT JOIN users u ON u.id=p.actor_id
+        WHERE p.academic_year_id=? GROUP BY p.request_id,p.reason,p.evidence_ref,p.origin,u.first_name,u.last_name
+        ORDER BY created DESC,p.request_id LIMIT 21 OFFSET ".$offset);
+    $q->execute([$year]);
+    return $q->fetchAll();
+}

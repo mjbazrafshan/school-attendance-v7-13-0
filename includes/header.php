@@ -32,6 +32,7 @@ $adminMenuGroups = [
  'حضور و غیاب' => [
    ['admin/reports.php','حضور دانش‌آموزان'], ['admin/personnel_attendance.php','حضور پرسنل'],
    ['admin/missing_attendance.php','جلسات ثبت‌نشده'], ['admin/attendance_settings.php','تنظیمات حضور'],
+   ...(($navUser['role']??'')==='admin' ? [['admin/attendance_access.php','مجوز حضور گذشته']] : []),
    ['admin/legacy_sessions.php','سوابق قدیمی'],
  ],
  'ارزشیابی و انضباط' => [

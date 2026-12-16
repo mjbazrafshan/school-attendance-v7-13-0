@@ -8,9 +8,10 @@ $shifts = school_shifts();
 $periods = [1,2,3];
 ?>
 <div class="history-activation">
+<a href="<?=e(url('admin/attendance_access.php'))?>">مدیریت مجوز حضور گذشته</a>
 <nav class="actions history-nav" aria-label="حضور و غیاب گذشته">
-<a class="btn <?= $view==='activation' ? '' : 'secondary' ?>" href="<?=e($activationUrl)?>" <?= $view==='activation' ? 'aria-current="page"' : '' ?>>فعال‌سازی ثبت گذشته</a>
-<a class="btn <?= $view==='ranges' ? '' : 'secondary' ?>" href="<?=e($rangesUrl)?>" <?= $view==='ranges' ? 'aria-current="page"' : '' ?>>مشاهدهٔ بازه‌های فعال</a>
+<a class="btn <?= $view==='activation' ? '' : 'secondary' ?>" href="<?=e($activationUrl)?>" <?= $view==='activation' ? 'aria-current="page"' : '' ?>>تأیید برنامه و فهرست</a>
+<a class="btn <?= $view==='ranges' ? '' : 'secondary' ?>" href="<?=e($rangesUrl)?>" <?= $view==='ranges' ? 'aria-current="page"' : '' ?>>بازه‌های تأییدشده</a>
 <a class="btn <?= $view==='cancellations' ? '' : 'secondary' ?>" href="<?=e($cancelUrl)?>" <?= $view==='cancellations' ? 'aria-current="page"' : '' ?>>لغو زنگ و تعطیلی</a>
 </nav>
 <?php if ($view==='cancellations'): ?>
@@ -71,7 +72,7 @@ $periods = [1,2,3];
 </section>
 <?php if ($overview): ?>
 <section class="card" id="history-coverage">
-<h2>وضعیت بازه‌های فعال</h2>
+<h2>وضعیت بازه‌های تأییدشده</h2>
 <p>پوشش برنامه و فهرست جداگانه بررسی می‌شود. در تمدید، فقط تاریخ‌های بررسی‌شدهٔ بدون پوشش ثبت می‌شوند.</p>
 <p>اختلاف با سوابق تاریخ‌دار یا برنامهٔ جاری نیازمند بررسی با مدرک مدرسه است. این اختلاف ممکن است حاصل انتقال، تغییر برنامه یا کنارگذاری مستند باشد. سوابق قبلی در این صفحه تغییر نمی‌کنند.</p>
 <?php foreach ($overview as $id=>$item):
@@ -250,7 +251,7 @@ $affected=count(array_unique(array_filter(array_column($issues,0)))); ?>
 </section>
 <?php endforeach; ?>
 <section class="card">
-<h2>تأیید و فعال‌سازی</h2>
+<h2>تأیید برنامه یا فهرست</h2>
 <div class="history-controls">
 <div class="history-field"><label for="history-source">منبع بررسی</label><select id="history-source" name="source_type" class="filter-control">
 <?php foreach (['review'=>'مدیر، بر پایهٔ سوابق موجود سامانه','school'=>'مدارک مدرسه','register'=>'دفتر کلاس'] as $key=>$label): ?><option value="<?=$key?>" <?=$sourceType===$key?'selected':''?>><?=e($label)?></option><?php endforeach; ?>
@@ -269,7 +270,7 @@ $affected=count(array_unique(array_filter(array_column($issues,0)))); ?>
 <?php endif; ?>
 <label class="history-choice history-reviewed"><input name="reviewed" value="yes" type="checkbox" required><span>ردیف‌های انتخاب‌شده و استثناهای همین بازه را بررسی کردم و درستی آن‌ها را تأیید می‌کنم.</span></label>
 <noscript><p>برای انتخاب ردیف‌های بررسی‌شده و فعال‌سازی، جاوااسکریپت مرورگر را روشن کنید.</p></noscript>
-<button class="btn" type="submit" data-confirm-history disabled>فعال‌سازی ثبت گذشته</button>
+<button class="btn" type="submit" data-confirm-history disabled>ثبت موارد تأییدشده</button>
 </section>
 </form>
 <?php endif; ?>
