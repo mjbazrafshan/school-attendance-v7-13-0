@@ -4,6 +4,7 @@ declare(strict_types=1);
 define('SEC001_HELPERS_ONLY',true);
 require __DIR__.'/../sec001_personnel.php';
 require __DIR__.'/../../tools/att001_migrate.php';
+require __DIR__.'/../../tools/att_r31_migrate.php';
 require __DIR__.'/../../includes/data_transfer.php';
 require __DIR__.'/../../includes/attendance_history.php';
 
@@ -27,6 +28,8 @@ function att_test_schema(PDO $pdo, string $root): void
     $new = transfer_snapshot($pdo);
     transfer_validate_snapshot($pdo,$new);
     stab_check(count($new['tables'])===81,'new backup verifies all 81 tables');
+    stab_check(att_r31_apply($pdo)===4 && att001_schema_digest($pdo)===ATT_R31_TARGET_SCHEMA,
+        'attendance HTTP tests run on the upgraded R3.1 schema');
 }
 
 function att_test_concurrency(PDO $pdo, string $db, string $temp, string $root): void
@@ -791,6 +794,8 @@ $server = null;
 try {
     $pdo->exec("CREATE DATABASE `$db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
     $pdo->exec("USE `$db`");
+    require __DIR__.'/attendance_r31.php';
+    r31_rehearsal($settings,$root);
     att_test_schema($pdo,$root);
     foreach (['hist_admin'=>'admin','hist_teacher'=>'teacher','hist_former'=>'teacher','hist_outside'=>'teacher'] as $name=>$role) {
         sec_user($pdo,$name,$role);

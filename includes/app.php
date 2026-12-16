@@ -73,7 +73,7 @@ try {
 
 try {
     @require_once __DIR__.'/att001_schema.php';
-    if (!hash_equals(ATT001_TARGET_SCHEMA,att001_schema_digest($pdo))) recovery_unavailable();
+    if (!hash_equals(ATT_R31_TARGET_SCHEMA,att001_schema_digest($pdo))) recovery_unavailable();
 } catch (Throwable) {
     recovery_unavailable();
 }

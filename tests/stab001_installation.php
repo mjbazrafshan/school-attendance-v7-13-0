@@ -56,7 +56,7 @@ function stab_expose_downstream_schema_faults(string $app): void
     $source = file_get_contents($file);
     $needle = 'att001_schema_digest($pdo))) recovery_unavailable()';
     if (substr_count($source,$needle)!==1) throw new RuntimeException('Unexpected fixture bootstrap.');
-    file_put_contents($file,str_replace($needle,'ATT001_TARGET_SCHEMA)) recovery_unavailable()',$source));
+    file_put_contents($file,str_replace($needle,'ATT_R31_TARGET_SCHEMA)) recovery_unavailable()',$source));
 }
 
 /** Scope disposable launcher databases to one run while retaining the direct-test naming contract. */
@@ -444,7 +444,7 @@ try {
     $pdo->exec('USE `' . $database . '`');
     $schema = file_get_contents($root . '/database/schema.sql');
     preg_match_all('/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/', $schema, $matches);
-    stab_check(count($matches[1]) === 81 && count(array_unique($matches[1])) === 81, '76 existing and five ATT-001 table definitions remain unique');
+    stab_check(count($matches[1]) === 83 && count(array_unique($matches[1])) === 83, '76 existing, five ATT-001 and two R3.1 table definitions remain unique');
     stab_sql($pdo, $schema);
     if (($argv[1] ?? '') === '--negative-only') {
         $cases = stab_negative_cases();
@@ -456,7 +456,7 @@ try {
     }
     stab_isolation_tests();
     $definitions = stab_definitions($pdo);
-    stab_check(count($definitions) === 81, 'fresh SQL executes and creates every table');
+    stab_check(count($definitions) === 83, 'fresh SQL executes and creates every table');
     try {
         stab_sql($pdo, $schema);
         throw new RuntimeException('FAIL: repeated schema should stop at users');
@@ -492,6 +492,10 @@ try {
         $metadata = json_decode(file_get_contents($root.'/tools/att001-schema.json'),true,512,JSON_THROW_ON_ERROR);
         stab_check(att001_schema_digest($pdo)===$metadata['schema_sha256'][0], 'historical definitions match the approved pre-migration schema fingerprint');
         att001_apply($pdo,file_get_contents($root.'/database/upgrade_att001.sql'),$metadata);
+        require_once $root.'/tools/att_r31_migrate.php';
+        stab_check(att001_schema_digest($pdo)===ATT001_TARGET_SCHEMA && count(stab_definitions($pdo))===81,
+            'historical upgrade retains the exact 81-table checkpoint');
+        stab_check(att_r31_apply($pdo)===4,'historical upgrade completes the four R3.1 steps');
         $upgraded = stab_definitions($pdo);
         $different = array_keys(array_diff_assoc($definitions, $upgraded));
         stab_check($definitions === $upgraded, 'fresh and upgraded SHOW CREATE TABLE match: ' . implode(',', $different));
