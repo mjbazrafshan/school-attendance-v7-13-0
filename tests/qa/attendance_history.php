@@ -526,6 +526,7 @@ function att_test_request(string $address,PDO $pdo): void
     $state=static fn()=>[$lifeSnapshot(),$pdo->query('SELECT * FROM attendance_session_revisions ORDER BY session_id')->fetchAll()];
     att_test_identity($pdo,$admin,$teacher,$lesson,$state);
     att_test_empty_sessions($pdo,$admin,$teacher,$lesson,$state);
+    r32_integrity($pdo,$lesson,$legacySlot);
 }
 
 function att_test_identity(PDO $pdo, SecHttp $admin, SecHttp $teacher, string $lesson, callable $state): void

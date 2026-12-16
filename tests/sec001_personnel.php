@@ -242,6 +242,7 @@ function sec_http_tests(PDO $pdo,array $settings,string $database,int $admin,str
         $id=sec_user($pdo,'toggle');$session=new SecHttp($address);stab_check($session->login('toggle','OldSynthetic42!'),'activation fixture authenticates');
         foreach([0,1] as $active)$manager->request('/admin/teachers.php',['_csrf'=>$manager->csrf('/admin/teachers.php'),'action'=>'toggle','id'=>$id]);
         stab_check((int)sec_state($pdo,$id)['version']===3 && (int)sec_state($pdo,$id)['active']===1 && $session->request('/teacher/index.php')[0]===302,'deactivation/reactivation cannot revive an unobserved stale session');
+        stab_check(sec_history_epoch($pdo,$id)===3,'R3.2 toggle invalidates former educational rights');
         // Administrator form negatives: each uses matching passwords except the isolated mismatch.
         foreach([['Short42!','Short42!'],['StrongValid42!','DifferentValid42!'],[str_repeat('a',72).'1',str_repeat('a',72).'1']] as [$new,$confirm]) {
             $before=sec_state($pdo,$id);$events=sec_events($pdo,$id);
@@ -254,6 +255,10 @@ function sec_http_tests(PDO $pdo,array $settings,string $database,int $admin,str
     }
     stab_check(!file_exists($temporary),'SEC HTTP webroot sessions uploads and synthetic configuration cleaned');
 }
+function sec_history_epoch(PDO $pdo,int $id): int {
+    return (int)$pdo->query("SELECT history_access_epoch FROM users WHERE id=$id")->fetchColumn();
+}
+
 function sec_import_tests(PDO $pdo,SecHttp $manager,string $address,int $admin): void {
     $header=['username','password','first_name','last_name','position_title','active'];
     foreach(['teachers','personnel'] as $kind) {
@@ -270,6 +275,7 @@ function sec_import_tests(PDO $pdo,SecHttp $manager,string $address,int $admin):
             stab_check($newId>0 && password_verify('1234567890',sec_state($pdo,$newId)['password_hash']) && (int)sec_state($pdo,$newId)['version']===1 && (int)sec_state($pdo,$newId)['forced']===0 && sec_events($pdo,$newId)===[],$kind.': '.$format.' creation preserves initial semantics');
             $manager->import($kind,[$header,[$name,'ImportedReset42!','آزمایشی','ساختگی','دبیر',1]],$format);
             stab_check((int)sec_state($pdo,$newId)['version']===2 && (int)sec_state($pdo,$newId)['forced']===1 && sec_events($pdo,$newId)===[['actor_user_id'=>$admin,'action'=>'admin_reset']],$kind.': '.$format.' existing account uses reset policy');
+            stab_check(sec_history_epoch($pdo,$newId)===1,$kind.': '.$format.' password-only import preserves educational rights');
         }
         if(!class_exists('ZipArchive'))echo "NOT RUN: XLSX HTTP import; zip extension unavailable\n";
         $fail=sec_user($pdo,'fail_'.$kind);$ok=sec_user($pdo,'mixed_'.$kind);$before=sec_state($pdo,$fail);
@@ -293,6 +299,7 @@ function sec_import_tests(PDO $pdo,SecHttp $manager,string $address,int $admin):
         $pdo->beginTransaction();personnel_password_set_active($pdo,$inactive,0);$pdo->commit();
         $hash=sec_state($pdo,$inactive)['password_hash'];$manager->import($kind,[$header,['reactivate_'.$kind,'','آزمایشی','ساختگی','دبیر',1]]);
         stab_check((int)sec_state($pdo,$inactive)['active']===1 && (int)sec_state($pdo,$inactive)['version']===3 && sec_state($pdo,$inactive)['password_hash']===$hash && sec_events($pdo,$inactive)===[] && $client->request('/teacher/index.php')[0]===302,$kind.': blank reactivation revokes stale session without resetting password');
+        stab_check(sec_history_epoch($pdo,$inactive)===3,$kind.': reactivation through import advances history epoch');
     }
     $comprehensive=['username','password','first_name','last_name','position_title','workdays','notes','active'];
     $manager->import('personnel',[$comprehensive,['new_non_teaching','1234567890','آزمایشی','ساختگی','کارمند ساختگی','0,2','Synthetic profile',1]]);
@@ -302,6 +309,7 @@ function sec_import_tests(PDO $pdo,SecHttp $manager,string $address,int $admin):
     $pdo->prepare('INSERT INTO personnel_password_state VALUES(?,9,1,NOW())')->execute([$id]);$hash=sec_state($pdo,$id)['password_hash'];
     $manager->import('personnel',[$comprehensive,['new_non_teaching','','آزمایشی','ساختگی','کارمند ساختگی','0,2','Synthetic profile',0]]);
     stab_check((int)sec_state($pdo,$id)['active']===0 && (int)sec_state($pdo,$id)['version']===10 && (int)sec_state($pdo,$id)['forced']===1 && sec_state($pdo,$id)['password_hash']===$hash && sec_events($pdo,$id)===[],'comprehensive blank deactivation preserves password and forced flag while revoking generation');
+    stab_check(sec_history_epoch($pdo,$id)===2,'R3.2 bulk deactivation advances history epoch');
     $delegate=sec_user($pdo,'http_delegate');
     $pdo->prepare("INSERT INTO admin_user_permissions(user_id,permission_key) VALUES(?,'import'),(?,'teachers')")->execute([$delegate,$delegate]);
     $client=new SecHttp($address);stab_check($client->login('http_delegate','OldSynthetic42!'),'delegated import actor authenticates');
@@ -337,6 +345,7 @@ function sec_registration_tests(PDO $pdo,int $admin,string $address): void {
         $q=$pdo->prepare('SELECT linked_user_id,password_hash FROM staff_registration_requests WHERE id=?');$q->execute([$request]);$r=$q->fetch();$id=(int)$r['linked_user_id'];
         stab_check($result['approved'] && $id>0 && $r['password_hash']===null && password_verify('Registered42!',sec_state($pdo,$id)['password_hash']),'registration approval activates selected password and clears request hash');
         stab_check((int)sec_state($pdo,$id)['version']===($existing?57:1) && (int)sec_state($pdo,$id)['forced']===0 && sec_events($pdo,$id)===[],'registration retains creation/approval semantics and revokes existing generation');
+        stab_check(sec_history_epoch($pdo,$id)===($existing?3:1),'R3.2 registration never restores old educational rights');
         $fresh=new SecHttp($address);
         stab_check($fresh->login($result['username'],'Registered42!') && $fresh->request('/teacher/index.php')[0]===200,'approved self-selected registration password authenticates without temporary-password gate');
         if($existing)stab_check($a->request('/teacher/index.php')[0]===302 && $b->request('/teacher/index.php')[0]===302,'registration reactivation rejects both stale sessions');

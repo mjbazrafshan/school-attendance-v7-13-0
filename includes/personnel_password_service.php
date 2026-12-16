@@ -117,6 +117,18 @@ function personnel_password_self_change(PDO $pdo, int $userId, string $old, stri
     });
 }
 
+/** Invalidate grants in the account transaction, including before any future loss of teacher role.
+ * Job titles are profile labels, not users.role. Never use auth_version for educational rights.
+ */
+function personnel_invalidate_history_access(PDO $pdo, int $userId): void
+{
+    if (!$pdo->inTransaction()) throw new LogicException('Account transaction required');
+    $q = $pdo->prepare("UPDATE users SET history_access_epoch=history_access_epoch+1
+        WHERE id=? AND role='teacher' AND history_access_epoch < 9223372036854775807");
+    $q->execute([$userId]);
+    if ($q->rowCount()!==1) throw new RuntimeException('ابطال دسترسی تاریخی حساب انجام نشد.');
+}
+
 /** Caller owns transaction AND existing resource-level activation permission (including delegates). */
 function personnel_password_set_active(PDO $pdo, int $userId, int $active): void
 {
@@ -125,6 +137,7 @@ function personnel_password_set_active(PDO $pdo, int $userId, int $active): void
     personnel_password_transaction($pdo, function () use ($pdo, $userId, $active): void {
         $target = personnel_password_lock_target($pdo, $userId);
         if ((int)$target['active'] === $active) return;
+        personnel_invalidate_history_access($pdo, $userId);
         personnel_password_advance($pdo, $userId, null);
         $pdo->prepare("UPDATE users SET active=? WHERE id=? AND role='teacher'")->execute([$active, $userId]);
     });
@@ -139,7 +152,8 @@ function personnel_password_registration_activate(PDO $pdo, int $actorId, int $u
     if (!$pdo->inTransaction()) throw new LogicException('Personnel operation requires a transaction');
     personnel_password_transaction($pdo, function () use ($pdo, $actorId, $userId, $storedHash): void {
         personnel_password_require_admin($pdo, $actorId);
-        personnel_password_lock_target($pdo, $userId);
+        $target = personnel_password_lock_target($pdo, $userId);
+        if (!(int)$target['active']) personnel_invalidate_history_access($pdo, $userId);
         if (!password_get_info($storedHash)['algo']) throw new RuntimeException('رمز ثبت‌شده معتبر نیست.');
         personnel_password_advance($pdo, $userId, null);
         $pdo->prepare("UPDATE users SET active=1,password_hash=? WHERE id=? AND role='teacher'")->execute([$storedHash, $userId]);

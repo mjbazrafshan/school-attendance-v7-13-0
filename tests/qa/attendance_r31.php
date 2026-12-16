@@ -52,6 +52,8 @@ function r31_rehearsal(array $settings, string $root): void
         return $db;
     };
     try {
+        require_once __DIR__.'/attendance_r32.php';
+        r32_rehearsal($create('d',$source),$root);
         $db = $create('a',$source);
         stab_check(att001_schema_digest($db)===ATT001_TARGET_SCHEMA && count(transfer_tables($db))===81,'R3.1 exact 81-table input');
         sec_user($db,'fixture_admin','admin');
