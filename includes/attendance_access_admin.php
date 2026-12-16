@@ -50,6 +50,11 @@ function history_pair_label(array $row,array $classes): string
         school_slot_label((int)$row['weekday'],$row['shift'],(int)$row['period_no']);
 }
 
+function history_decision_reason(string $action): string
+{
+    return HISTORY_ACTIONS[$action].' برای ثبت و اصلاح حضور گذشته';
+}
+
 function history_preview_admin(PDO $db,int $actor,array $year,array $choices,array $pairs,array $values): array
 {
     $action=$values['operation']??'';
@@ -64,7 +69,7 @@ function history_preview_admin(PDO $db,int $actor,array $year,array $choices,arr
     }
     $until=(new DateTimeImmutable($last))->modify('+1 day')->format('Y-m-d');
     $selected=history_selection($values,$choices);
-    $input=['action'=>$action,'from'=>$start,'until'=>$until,'reason'=>HISTORY_ACTIONS[$action].' برای ثبت و اصلاح حضور گذشته',
+    $input=['action'=>$action,'from'=>$start,'until'=>$until,'reason'=>history_decision_reason($action),
         'evidence_ref'=>'برنامه و فهرست تأییدشدهٔ مدرسه · '.jalali_date_display($start).' تا '.jalali_date_display($last)];
     foreach ($selected as $field=>$items) {
         $input[$field]=count($items)===count($choices[$field])?'*':array_keys($items);
@@ -93,22 +98,30 @@ function history_preview_admin(PDO $db,int $actor,array $year,array $choices,arr
     $preview=$plan->preview;
     if ($preview['year']!==(int)$year['id']) throw new AttendanceHistoryError('سال جاری تغییر کرد. دوباره بررسی کنید.');
     $counts=['جدید'=>0,'محفوظ'=>$preview['preserved'],'غیرقابل اجرا'=>0,'تمدید'=>0,'لغو'=>0,'اعطای مجدد'=>0];
-    $warnings=$changes=$covered=[];
+    $warnings=$changes=[];
+    // A real occurrence covers its three selected identities. Never expand a Cartesian product.
+    // Cancellations and integrity holds have their own reasons in the service preview.
+    $missing=$selected;
     foreach ($pairs as $row) {
         if (!isset($selected['classes'][$row['class_id']],$selected['subjects'][$row['subject_id']],$selected['teachers'][$row['teacher']])) continue;
         $first=max($start,$row['valid_from']);
         $offset=((int)$row['weekday']-attendance_history_day($first)+7)%7;
         if ((new DateTimeImmutable($first))->modify("+$offset days")->format('Y-m-d')<min($until,$row['valid_until'])) {
-            $covered[$row['class_id']]=true;
+            unset($missing['classes'][$row['class_id']],$missing['subjects'][$row['subject_id']],$missing['teachers'][$row['teacher']]);
         }
     }
-    foreach (array_diff_key($selected['classes'],$covered) as $name) {
-        $warnings[]=$name.' — زنگ تأییدشده‌ای برای این انتخاب در بازه پیدا نشد.';
+    // Full close has no subject or teacher selectors. Their lists are transport defaults only.
+    if ($action==='close') unset($missing['subjects'],$missing['teachers']);
+    $labels=['classes'=>'کلاس','subjects'=>'درس','teachers'=>'دبیر'];
+    foreach ($missing as $field=>$items) {
+        foreach ($items as $name) {
+            $warnings[]=$labels[$field].' «'.$name.'» — در این بازه با انتخاب‌های فعلی زنگ تأییدشده‌ای ندارد.';
+        }
     }
     $errors=['roster_unavailable'=>'فهرست کلاس ناقص یا خالی است','roster_mismatch'=>'فهرست با جلسهٔ ثبت‌شده نمی‌خواند',
         'inactive'=>'حساب دبیر فعال نیست یا نقش دبیر ندارد','cancelled'=>'این زنگ لغو شده است','day_restricted'=>'روز برگزاری مجاز نیست',
         'assignment_conflict'=>'تخصیص درس نیاز به بررسی دارد','session_conflict'=>'جلسهٔ متعارض دارد','ambiguous_slot'=>'برنامهٔ تکراری دارد',
-        'expired'=>'مجوز منقضی شده است','previously_removed'=>'مجوز قبلاً لغو شده است','epoch_changed'=>'مجوز قبلی حساب معتبر نیست',
+        'expired'=>'مجوز منقضی شده است','previously_removed'=>'مجوز معتبر ندارد؛ برای صدور دوباره، گزینهٔ اعطای مجدد را بررسی کنید','epoch_changed'=>'مجوز قبلی حساب معتبر نیست',
         'not_granted'=>'مجوزی برای این انتخاب وجود ندارد'];
     foreach ($preview['issues'] as $issue) foreach ($issue['blocked'] as $key=>$code) {
         ++$counts['غیرقابل اجرا'];
@@ -125,6 +138,53 @@ function history_preview_admin(PDO $db,int $actor,array $year,array $choices,arr
         }
     }
     return compact('plan','action','start','last','deadline','selected','counts','warnings','changes');
+}
+
+/** Display only. Never use an older grant to authorize entry.
+ * Compare the last grant with the FIRST covering replacement that omitted it.
+ * A later expiry cannot erase an earlier withdrawal, nor can a later close
+ * turn an already elapsed deadline into a revocation.
+ */
+function history_omission_status(PDO $db,array $decision): array
+{
+    $q=$db->prepare('SELECT g.expires_at_utc,g.access_epoch,u.history_access_epoch,
+            replacement.created_at_utc,replacement.mode,replacement.origin,replacement.reason
+        FROM attendance_history_access_grants g
+        JOIN users u ON u.id=g.teacher_id
+        JOIN attendance_history_access_policies prior ON prior.id=g.policy_id
+        JOIN attendance_history_access_policies replacement
+          ON replacement.class_id=prior.class_id AND replacement.academic_year_id=prior.academic_year_id
+         AND replacement.id>prior.id AND replacement.id<=?
+         AND replacement.valid_from<=? AND replacement.valid_until>?
+        WHERE prior.academic_year_id=? AND prior.class_id=? AND prior.valid_from<=? AND prior.valid_until>?
+          AND g.slot_id=? AND g.teacher_id=?
+        ORDER BY prior.id DESC,replacement.id ASC LIMIT 1');
+    $day=$decision['lesson_date'];
+    $q->execute([$decision['history_policy_id'],$day,$day,$decision['academic_year_id'],$decision['class_id'],
+        $day,$day,$decision['history_slot_id'],$decision['teacher_id']]);
+    $row=$q->fetch(PDO::FETCH_ASSOC);
+    if ($row && $row['expires_at_utc']!==null && $row['expires_at_utc']<=$row['created_at_utc']) {
+        return ['منقضی',$row['expires_at_utc']];
+    }
+    // There is no separate per-grant revocation event. Do not infer one from absence alone.
+    if ($row && $row['origin']==='operator' && $row['access_epoch']===$row['history_access_epoch']
+        && ($row['mode']==='closed' || $row['reason']===history_decision_reason('revoke'))) {
+        return ['لغوشده',null];
+    }
+    return ['فاقد مجوز معتبر',null];
+}
+
+function history_deadline_label(string $state,?string $expiry): ?string
+{
+    if ($state!=='فعال' && $state!=='منقضی') return null;
+    if ($expiry===null) return $state==='فعال'?'تا زمان لغو':null;
+    $local=(new DateTimeImmutable($expiry,new DateTimeZone('UTC')))->setTimezone(new DateTimeZone('Asia/Tehran'));
+    // UI dates expire at exclusive local midnight. Other grants can expire during the day.
+    if ($local->format('H:i:s.u')==='00:00:00.000000') {
+        return 'آخرین روز مجاز '.jalali_date_display($local->modify('-1 day')->format('Y-m-d'));
+    }
+    $prefix=$state==='فعال'?'مهلت ثبت تا ':'پایان مهلت در ';
+    return $prefix.jalali_date_display($local->format('Y-m-d')).' ساعت '.persian_digits($local->format('H:i:s'));
 }
 
 /** One row per historical right and lesson date. The decision service resolves its current state. */
@@ -144,12 +204,15 @@ function history_status_page(PDO $db,int $year,int $offset,?int $class,?string $
     $rows=$q->fetchAll();
     foreach ($rows as &$row) {
         $d=AttendanceHistoryAccess::decision($db,(int)$row['teacher_id'],(int)$row['slot_id'],$row['valid_from']);
-        $row['state']=match($d['code']) {
-            'allowed'=>'فعال','expired'=>'منقضی','closed','not_granted','epoch_changed'=>'لغوشده',
-            'cancelled'=>'زنگ لغوشده',default=>'غیرقابل ثبت'
+        [$row['state'],$expiry]=match($d['code']) {
+            'allowed'=>['فعال',$d['expires_at_utc']],
+            'expired'=>['منقضی',$d['expires_at_utc']],
+            'closed','not_granted'=>history_omission_status($db,$d),
+            'epoch_changed','no_policy','ineligible'=>['فاقد مجوز معتبر',null],
+            'cancelled'=>['زنگ لغوشده',null],
+            default=>['غیرقابل ثبت',null]
         };
-        $row['limit']=$d['expires_at_utc'] ? jalali_date_display((new DateTimeImmutable($d['expires_at_utc'],new DateTimeZone('UTC')))
-            ->setTimezone(new DateTimeZone('Asia/Tehran'))->modify('-1 second')->format('Y-m-d')) : 'تا زمان لغو';
+        $row['limit']=history_deadline_label($row['state'],$expiry);
     }
     return $rows;
 }

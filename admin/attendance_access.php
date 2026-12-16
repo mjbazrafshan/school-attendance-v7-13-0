@@ -106,7 +106,7 @@ require __DIR__.'/../includes/header.php';
 <div><strong><?=e(jalali_date_display($record['valid_from']))?></strong>
 <p><?=e($pair?history_pair_label($pair,$choices['classes']):'زنگ نیازمند بررسی')?></p></div>
 <div><b class="ha-badge" data-active="<?=$record['state']==='فعال'?'yes':'no'?>"><?=e($record['state'])?></b>
-<?php if (in_array($record['state'],['فعال','منقضی'],true)): ?><small><?=e($record['limit'])?></small><?php endif; ?></div>
+<?php if ($record['limit']!==null): ?><small><?=e($record['limit'])?></small><?php endif; ?></div>
 <?php else:
     $local=(new DateTimeImmutable($record['created'],new DateTimeZone('UTC')))->setTimezone(new DateTimeZone('Asia/Tehran'));
 ?>
@@ -125,7 +125,7 @@ require __DIR__.'/../includes/header.php';
 <section class="card">
 <h2>پیش‌نمایش <?=e(HISTORY_ACTIONS[$review['action']])?></h2>
 <p>از <?=e(jalali_date_display($review['start']))?> تا <?=e(jalali_date_display($review['last']))?>
-<?php if ($review['deadline']): ?> · مهلت جدید <?=e($review['deadline'])?><?php endif; ?></p>
+<?php if ($review['deadline'] && $review['changes']): ?> · مهلت مجوزهای جدید یا تمدیدشده <?=e($review['deadline'])?><?php endif; ?></p>
 <div class="ha-stats">
 <?php foreach ($review['counts'] as $title=>$n): ?><div><strong><?=e(persian_digits((string)$n))?></strong><?=e($title)?></div><?php endforeach; ?>
 </div>
