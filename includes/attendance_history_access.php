@@ -5,7 +5,7 @@ require_once __DIR__.'/jalali_calendar.php';
 require_once __DIR__.'/attendance_history.php';
 
 /**
- * R3.2 shadow service. No route calls this service to authorize an attendance write.
+ * Shared historical attendance decisions for administration, display and locked writes.
  * A preview is a server-side object, never reconstructed from a posted grant list.
  */
 final class AttendanceHistoryAccess
@@ -191,7 +191,7 @@ final class AttendanceHistoryAccess
             'session_revision'=>(int)($session['revision']??0),'roster_sha256'=>self::digest($ids)];
     }
 
-    /** Keyed by slot:teacher. Includes denial reasons for the preview and future teacher UI. */
+    /** Keyed by slot:teacher. Includes denial reasons for the preview and teacher UI. */
     private static function candidates(PDO $db, array $slots, array $ranges, string $date, bool $lock): array
     {
         $bells=[];
@@ -257,7 +257,7 @@ final class AttendanceHistoryAccess
         return 'allowed';
     }
 
-    /** Advisory snapshot only. The future writer must recheck inside its own class-locked transaction. */
+    /** Display snapshot only. Writes use decisionForWrite in the session transaction. */
     public static function decision(PDO $db, int $teacher, int $slot, string $day): array
     {
         if ($db->inTransaction()) return self::readDecision($db,$teacher,$slot,$day);
@@ -274,26 +274,36 @@ final class AttendanceHistoryAccess
         }
     }
 
-    private static function readDecision(PDO $db, int $teacher, int $slot, string $day): array
+    /** First operation of the writer's READ COMMITTED transaction. Same lock order as apply(). */
+    public static function decisionForWrite(PDO $db,int $teacher,int $slot,string $day,int $class,int $year): array
+    {
+        if (!$db->inTransaction()) throw new LogicException('Attendance transaction required');
+        [$current]=self::scope($db,['classes'=>[$class]],null,true);
+        if ((int)$current['id']!==$year) throw new AttendanceHistoryError('سال جاری تغییر کرده است.');
+        return self::readDecision($db,$teacher,$slot,$day,$class);
+    }
+
+    private static function readDecision(PDO $db, int $teacher, int $slot, string $day, ?int $lockedClass=null): array
     {
         $result=['allowed'=>false,'teacher_id'=>$teacher,'history_slot_id'=>$slot,'lesson_date'=>$day,
             'history_policy_id'=>null,'operation'=>null,'session_revision'=>null,'session_id'=>null,'expires_at_utc'=>null];
         if (!self::validDate($day) || $day>=self::clock($db)[1]) return $result+['code'=>'not_historical'];
         $context=attendance_history_known_slot($db,$slot,$teacher,$day);
-        if (!$context) return $result+['code'=>'ineligible'];
+        $lock=$lockedClass!==null;
+        if (!$context || ($lock && (int)$context['class_id']!==$lockedClass)) return $result+['code'=>'ineligible'];
         $class=(int)$context['class_id'];
         $year=(int)$context['year_id'];
         $until=self::nextDay($day);
-        $pairs=self::candidates($db,self::slots($db,$class,$day,$until,false),
-            attendance_roster_review($db,$class,$day,$until),$day,false);
+        $pairs=self::candidates($db,self::slots($db,$class,$day,$until,$lock),
+            attendance_roster_review($db,$class,$day,$until,$lock),$day,$lock);
         $pair=$pairs["$slot:$teacher"]??null;
         $result+=['class_id'=>$class,'academic_year_id'=>$year];
         if (!$pair || $pair['code']!=='eligible') return $result+['code'=>$pair['code']??'ineligible'];
-        $policy=self::winner($db,$year,$class,$day,false);
+        $policy=self::winner($db,$year,$class,$day,$lock);
         if (!$policy) return $result+['code'=>'no_policy'];
         $result['history_policy_id']=(int)$policy['id'];
         try {
-            $grants=self::grants($db,$policy,false);
+            $grants=self::grants($db,$policy,$lock);
         } catch (AttendanceHistoryError) {
             return $result+['code'=>'invalid_policy'];
         }
@@ -557,4 +567,66 @@ final class AttendanceHistoryAccess
             throw $e;
         }
     }
+}
+
+const HISTORY_ACTIONS=['add'=>'افزودن مجوز','extend'=>'تمدید','revoke'=>'لغو انتخابی','close'=>'بستن کامل'];
+function history_decision_reason(string $action): string
+{
+    return HISTORY_ACTIONS[$action].' برای ثبت و اصلاح حضور گذشته';
+}
+
+/** Display only. Never use an older grant to authorize entry.
+ * Compare the last grant with the FIRST covering replacement that omitted it.
+ * A later expiry cannot erase an earlier withdrawal, nor can a later close
+ * turn an already elapsed deadline into a revocation.
+ */
+function history_omission_status(PDO $db,array $decision): array
+{
+    $q=$db->prepare('SELECT g.expires_at_utc,g.access_epoch,u.history_access_epoch,
+            replacement.created_at_utc,replacement.mode,replacement.origin,replacement.reason
+        FROM attendance_history_access_grants g
+        JOIN users u ON u.id=g.teacher_id
+        JOIN attendance_history_access_policies prior ON prior.id=g.policy_id
+        JOIN attendance_history_access_policies replacement
+          ON replacement.class_id=prior.class_id AND replacement.academic_year_id=prior.academic_year_id
+         AND replacement.id>prior.id AND replacement.id<=?
+         AND replacement.valid_from<=? AND replacement.valid_until>?
+        WHERE prior.academic_year_id=? AND prior.class_id=? AND prior.valid_from<=? AND prior.valid_until>?
+          AND g.slot_id=? AND g.teacher_id=?
+        ORDER BY prior.id DESC,replacement.id ASC LIMIT 1');
+    $day=$decision['lesson_date'];
+    $q->execute([$decision['history_policy_id'],$day,$day,$decision['academic_year_id'],$decision['class_id'],
+        $day,$day,$decision['history_slot_id'],$decision['teacher_id']]);
+    $row=$q->fetch(PDO::FETCH_ASSOC);
+    if ($row && $row['expires_at_utc']!==null && $row['expires_at_utc']<=$row['created_at_utc']) {
+        return ['منقضی',$row['expires_at_utc']];
+    }
+    // There is no separate per-grant revocation event. Do not infer one from absence alone.
+    if ($row && $row['origin']==='operator' && $row['access_epoch']===$row['history_access_epoch']
+        && ($row['mode']==='closed' || $row['reason']===history_decision_reason('revoke'))) {
+        return ['لغوشده',null];
+    }
+    return ['فاقد مجوز معتبر',null];
+}
+
+/** Teacher-facing description only. Permission comes exclusively from the decision. */
+function attendance_teacher_status(PDO $db,array $decision): string
+{
+    if ($decision['allowed']) return $decision['operation']==='enter'?'ثبت اولیه':'اصلاح حضور و غیاب';
+    $code=$decision['code'];
+    if (in_array($code,['closed','not_granted'],true)) {
+        [$state]=history_omission_status($db,$decision);
+        if ($state==='منقضی') $code='expired';
+        if ($state==='لغوشده') $code='revoked';
+    }
+    return match ($code) {
+        'expired'=>'مهلت ثبت این زنگ به پایان رسیده است.',
+        'revoked'=>'مجوز ثبت این زنگ لغو شده است.',
+        'cancelled'=>'این زنگ با تأیید مدیر لغو شده است.',
+        'roster_mismatch'=>'مغایرت فهرست هنرجویان با ثبت‌های این جلسه. برای بررسی به مدیر مراجعه کنید.',
+        'roster_unavailable'=>'نیازمند بررسی فهرست کلاس توسط مدیر.',
+        'not_historical'=>'برای ثبت امروز از برنامهٔ امروز استفاده کنید.',
+        'closed','not_granted','no_policy','epoch_changed'=>'مجوز معتبر برای ثبت این زنگ ندارید. به مدیر مراجعه کنید.',
+        default=>'ثبت این زنگ ممکن نیست. از مدیر بخواهید برنامه و سوابق را بررسی کند.',
+    };
 }

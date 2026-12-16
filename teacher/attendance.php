@@ -37,8 +37,15 @@ try {
     $guidance = '';
     $mismatchMessage = 'مغایرت فهرست هنرجویان با ثبت‌های این جلسه. اصلاح متوقف شد. برای بررسی مدارک به مدیر مراجعه کنید.';
     if ($historical) {
+        require_once __DIR__.'/../includes/attendance_history_access.php';
+        // Render permission, revision and marks from the same committed snapshot.
+        if (!is_post()) {
+            $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            $pdo->beginTransaction();
+        }
         $assignment = attendance_history_known_slot($pdo,$slotId,$actor,$date);
         if (!$assignment) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
             http_response_code(404);
             exit('زنگ تأییدشده برای این تاریخ و حساب در دسترس نیست.');
         }
@@ -95,6 +102,7 @@ try {
     }
     $readOnly = $guidance !== '';
 } catch (PDOException) {
+    if ($pdo->inTransaction()) $pdo->rollBack();
     attendance_read_unavailable();
 }
 
@@ -111,23 +119,28 @@ if (is_post()) {
         exit('نسخهٔ فرم یا وضعیت‌ها معتبر نیست.');
     }
     try {
+        if ($historical) $pdo->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
         $pdo->beginTransaction();
-        attendance_lock_class($pdo,(int)$assignment['class_id'],(int)$assignment['year_id']);
-        $q = $pdo->prepare("SELECT id FROM users WHERE id=? AND role='teacher' AND active=1 FOR UPDATE");
-        $q->execute([$actor]);
-        if (!$q->fetchColumn()) throw new AttendanceHistoryError('حساب دبیر فعال نیست.');
-        $policy = $pdo->query('SELECT allow_only_scheduled_day FROM attendance_policy_settings WHERE id=1 FOR UPDATE')->fetchColumn();
-        $restrict = $policy === false || (int)$policy === 1;
         if ($historical) {
+            $decision=AttendanceHistoryAccess::decisionForWrite($pdo,$actor,$slotId,$date,
+                (int)$assignment['class_id'],(int)$assignment['year_id']);
+            if (!$decision['allowed']) throw new AttendanceHistoryError(attendance_teacher_status($pdo,$decision));
             $context = attendance_history_known_slot($pdo,$slotId,$actor,$date);
-            if (!$context || $context['cancelled'] || !attendance_slot_editable($restrict,(int)$context['weekday'],attendance_history_day($date))) {
-                throw new AttendanceHistoryError('زنگ تاریخی، مجوز یا تاریخ برگزاری معتبر نیست.');
+            if (!$context || $context['cancelled'] || (int)$context['class_id']!==$decision['class_id']
+                || (int)$context['assignment_id']!==$assignmentId) {
+                throw new AttendanceHistoryError('هویت زنگ تغییر کرده است. صفحه را تازه‌سازی کنید.');
             }
             $roster = attendance_history_roster($pdo,(int)$context['class_id'],$date,true);
             if ($roster===null) throw new AttendanceHistoryError('نیازمند بررسی فهرست. ثبت یا اصلاح برای این تاریخ مجاز نیست.');
             if (!$roster) throw new AttendanceHistoryError('فهرست تأییدشده در این تاریخ هنرجویی ندارد.');
             $rosterIds = array_map('intval',array_column($roster,'id'));
         } else {
+            attendance_lock_class($pdo,(int)$assignment['class_id'],(int)$assignment['year_id']);
+            $q = $pdo->prepare("SELECT id FROM users WHERE id=? AND role='teacher' AND active=1 FOR UPDATE");
+            $q->execute([$actor]);
+            if (!$q->fetchColumn()) throw new AttendanceHistoryError('حساب دبیر فعال نیست.');
+            $policy = $pdo->query('SELECT allow_only_scheduled_day FROM attendance_policy_settings WHERE id=1 FOR UPDATE')->fetchColumn();
+            $restrict = $policy === false || (int)$policy === 1;
             $q = $pdo->prepare("SELECT ts.id schedule_id,ts.weekday,ts.shift,ts.period_no,ta.id assignment_id,ta.class_id
                 FROM teaching_schedule ts JOIN teaching_assignments ta ON ta.id=ts.assignment_id
                 JOIN school_classes c ON c.id=ta.class_id JOIN subjects s ON s.id=ta.subject_id
@@ -166,7 +179,16 @@ if (is_post()) {
         if ($historical && attendance_roster_mismatch($pdo,$sessionId,$rosterIds,array_keys($previous),true)) {
             throw new AttendanceHistoryError($mismatchMessage);
         }
-        $audit = $pdo->prepare('INSERT INTO attendance_change_log(session_id,student_id,old_status,new_status,changed_by) VALUES(?,?,?,?,?)');
+        if ($historical && (($decision['session_id']!==null && $decision['session_id']!==$sessionId)
+            || $decision['session_revision']!==(int)$revisionInput
+            || $decision['operation']!==($previous?'correct':'enter'))) {
+            throw new AttendanceHistoryError('جلسه تغییر کرده است. صفحه را تازه‌سازی کنید.');
+        }
+        $audit = $pdo->prepare($historical
+            ? 'INSERT INTO attendance_change_log(session_id,student_id,old_status,new_status,changed_by,
+                history_policy_id,history_slot_id,session_revision) VALUES(?,?,?,?,?,?,?,?)'
+            : 'INSERT INTO attendance_change_log(session_id,student_id,old_status,new_status,changed_by) VALUES(?,?,?,?,?)');
+        $attribution=$historical ? [$decision['history_policy_id'],$decision['history_slot_id'],$decision['session_revision']+1] : [];
         $save = $pdo->prepare('INSERT INTO attendance_records(session_id,student_id,status,note,marked_by) VALUES(?,?,?,NULL,?)
             ON DUPLICATE KEY UPDATE status=VALUES(status),marked_by=VALUES(marked_by),marked_at=CURRENT_TIMESTAMP');
         $changed = 0;
@@ -174,12 +196,17 @@ if (is_post()) {
             $status = $statuses[$studentId];
             if (($previous[$studentId] ?? null) === $status) continue;
             $save->execute([$sessionId,$studentId,$status,$actor]);
-            $audit->execute([$sessionId,$studentId,$previous[$studentId] ?? null,$status,$actor]);
+            $audit->execute([$sessionId,$studentId,$previous[$studentId] ?? null,$status,$actor,...$attribution]);
             $changed++;
         }
         if ($changed) {
             $pdo->prepare('UPDATE attendance_session_revisions SET revision=revision+1,updated_by=? WHERE session_id=?')
                 ->execute([$actor,$sessionId]);
+        }
+        // Also cover expiry during any waits for the bell, record or audit writes.
+        if ($historical && $decision['expires_at_utc']!==null
+            && $decision['expires_at_utc'] <= $pdo->query('SELECT UTC_TIMESTAMP(6)')->fetchColumn()) {
+            throw new AttendanceHistoryError('مهلت ثبت این زنگ به پایان رسیده است.');
         }
         $pdo->commit();
         set_flash('success',$changed ? 'حضور و غیاب با ثبت تاریخچه تغییرات ذخیره شد.' : 'همه وضعیت‌ها از قبل همین مقدار بوده‌اند؛ تغییری لازم نبود.');
@@ -196,6 +223,13 @@ if (is_post()) {
 }
 
 try {
+    if ($historical) {
+        $decision=AttendanceHistoryAccess::decision($pdo,$actor,$slotId,$date);
+        if (!$decision['allowed']) {
+            $guidance=$guidance ?: attendance_teacher_status($pdo,$decision);
+            $readOnly=true;
+        }
+    }
     $sessionId = (int)($sessionRow['id'] ?? 0);
     $sessionRevision = (int)($sessionRow['revision'] ?? 0);
     $recordMap = [];
@@ -209,11 +243,13 @@ try {
             $readOnly = true;
         }
     }
+    if ($historical) $pdo->commit();
 } catch (PDOException) {
+    if ($pdo->inTransaction()) $pdo->rollBack();
     attendance_read_unavailable();
 }
 $saved = !$readOnly && !empty($recordMap);
-$guidance = $guidance ?: ($historical ? 'تاریخ درس و زمان واقعی ثبت جداگانه حفظ می‌شوند.' : 'ثبت این فرم برای تاریخ امروز است.');
+$guidance = $guidance ?: ($historical ? attendance_teacher_status($pdo,$decision).' · تاریخ درس و زمان واقعی ثبت جداگانه حفظ می‌شوند.' : 'ثبت این فرم برای تاریخ امروز است.');
 $pageTitle = $historical ? 'ثبت حضور و غیاب گذشته' : 'ثبت حضور و غیاب امروز';
 require __DIR__ . '/../includes/header.php';
 ?>
@@ -240,7 +276,7 @@ require __DIR__ . '/../includes/header.php';
         <h2>فهرست دانش‌آموزان</h2>
         <span class="badge <?= $saved ? 'success' : '' ?>"><?= $readOnly ? 'فقط مشاهده' : ($saved ? 'اطلاعات جلسه قابل اصلاح است' : 'آماده ثبت') ?></span>
     </div>
-    <div class="note">برای هر دانش‌آموز «حاضر»، «غایب» یا «تأخیر» را تعیین کنید. وضعیت جلسه فقط برای تاریخ و زنگ نمایش‌داده‌شده ذخیره می‌شود.</div>
+    <?php if (!$readOnly): ?><div class="note">برای هر دانش‌آموز «حاضر»، «غایب» یا «تأخیر» را تعیین کنید. وضعیت جلسه فقط برای تاریخ و زنگ نمایش‌داده‌شده ذخیره می‌شود.</div><?php endif; ?>
     <?php if ($students===null): ?>
         <div class="attendance-empty">فهرست این تاریخ قابل تأیید نیست. برای تطبیق مدارک به مدیر مراجعه کنید.</div>
     <?php elseif (!$students): ?>

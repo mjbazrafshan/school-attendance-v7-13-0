@@ -692,3 +692,16 @@ body,button,input,select,textarea{font-family:'Vazirmatn Self',Tahoma,'Segoe UI'
  .history-table th:first-child{width:5.7rem}
  .history-table th,.history-table td{padding:7px 4px}
 }
+
+/* Keep the historical lesson and its permission together on narrow screens. */
+.teacher-history td { white-space:normal; overflow-wrap:anywhere; }
+.teacher-history a { display:inline-block; padding:8px; color:var(--primary); font-weight:800; text-decoration:underline; }
+@media(max-width:860px) {
+ .teacher-history table,.teacher-history tbody { display:block; min-width:0; }
+ .teacher-history thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+ .teacher-history tr { display:grid; border-bottom:1px solid var(--border); padding:10px 12px; }
+ .teacher-history td { padding:3px 0; border:0; }
+ .teacher-history td:nth-child(2) { font-weight:800; font-size:14px; }
+ .teacher-history td:last-child { color:var(--muted); }
+ .teacher-history a { padding:10px 0; }
+}

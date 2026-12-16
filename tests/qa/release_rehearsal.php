@@ -80,7 +80,7 @@ function rel_check_historical_attendance(PDO $pdo, string $app, string $work, st
     $weekday = ((int)$day->format('w') + 1) % 7;
     $finance = static fn() => array_filter(rel_rows($pdo), static fn($table) => str_starts_with($table, 'finance_'), ARRAY_FILTER_USE_KEY);
     $beforeFinance = $finance();
-    rel_with_server($app, $work, function (SecHttp $admin, string $address) use ($pdo, $password, $lesson, $start, $weekday): void {
+    rel_with_server($app, $work, function (SecHttp $admin, string $address) use ($pdo, $password, $lesson, $start, $weekday, $app): void {
         $teacher = new SecHttp($address);
         stab_check($admin->login('rel_admin', $password) && $teacher->login('rel_teacher', $password),
             'administrator and teacher authenticate on the activated UPDATE');
@@ -101,6 +101,17 @@ function rel_check_historical_attendance(PDO $pdo, string $app, string $work, st
         stab_check($admin->request($confirmation, $form)[0] === 302, 'packaged administrator confirms the historical timetable and roster');
         $slot = (int)$pdo->query('SELECT id FROM attendance_timetable_slots WHERE assignment_id=1')->fetchColumn();
         stab_check($slot > 0, 'synthetic confirmed slot exists');
+        // Older ATT-001 packages have no access service. Exercise the packaged UI when present.
+        if (is_file($app.'/includes/attendance_history_access.php')) {
+            $access='/admin/attendance_access.php';
+            $csrf=$admin->csrf($access);
+            $actor=(int)$pdo->query("SELECT id FROM users WHERE username='rel_teacher'")->fetchColumn();
+            [$status,$preview]=$admin->request($access,['_csrf'=>$csrf,'step'=>'preview','complete'=>'yes','year'=>1,
+                'classes'=>[1],'subjects'=>[1],'teachers'=>[$actor],'operation'=>'add','duration'=>'open','from'=>$lesson,'last'=>$lesson]);
+            stab_check($status===200 && preg_match('/name="ticket" value="([a-f0-9]{48})"/',$preview,$ticket)
+                && $admin->request($access,['_csrf'=>$csrf,'step'=>'apply','ticket'=>$ticket[1]])[0]===302,
+                'packaged administrator grants historical entry for the selected lesson');
+        }
         $route = "/teacher/attendance.php?confirmed_slot=$slot&date=$lesson";
         rel_expect_page($teacher, $route, 'statuses[1]');
         $form = ['_csrf'=>$teacher->csrf($route), '_attendance_date'=>$lesson, '_session_revision'=>'0', 'statuses'=>[1=>'present']];

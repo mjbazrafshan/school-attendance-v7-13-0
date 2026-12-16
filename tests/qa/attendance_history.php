@@ -70,6 +70,15 @@ CHILD);
     }
 }
 
+/** Grant only real occurrences in this one-day synthetic HTTP fixture. */
+function att_test_access(PDO $db,int $class,string $day,array $teachers,array $options=[]): array
+{
+    $until=(new DateTimeImmutable($day))->modify('+1 day')->format('Y-m-d');
+    return AttendanceHistoryAccess::preview($db,1,$options+['action'=>'add','classes'=>[$class],
+        'subjects'=>'*','teachers'=>$teachers,'from'=>$day,'until'=>$until,
+        'reason'=>'Synthetic attendance','evidence_ref'=>'QA fixture'])->apply($db,1,true);
+}
+
 function att_test_request(string $address,PDO $pdo): void
 {
     $admin = new SecHttp($address);
@@ -159,6 +168,12 @@ function att_test_request(string $address,PDO $pdo): void
         'equivalent structured repeat is a successful no-op preserving the original audit rows');
     $slots=$pdo->query('SELECT id FROM attendance_timetable_slots WHERE assignment_id=1 ORDER BY period_no')->fetchAll(PDO::FETCH_COLUMN);
     $route='/teacher/attendance.php?confirmed_slot='.$slots[0].'&date='.$lesson;
+    stab_check(!str_contains($teacher->request($route)[1],'id="attendance-form"')
+        && str_contains($teacher->request('/teacher/index.php?date='.$lesson)[1],'مجوز معتبر'),
+        'R3.4 evidence without a policy is read-only on both teacher pages');
+    $grant=att_test_access($pdo,1,$lesson,[2]);
+    stab_check(!str_contains($former->request($route)[1],'id="attendance-form"'),
+        'R3.4 granting the teacher does not grant the historical co-teacher');
     [$code,$week]=$former->request('/teacher/index.php?date='.$lesson);
     stab_check($code===200 && str_contains($week,'هفتهٔ قبل') && str_contains($week,'هفتهٔ آغاز سال') && str_contains(html_entity_decode($week),$route),
         'historical co-teacher sees week navigation and original slot after reassignment');
@@ -193,6 +208,9 @@ function att_test_request(string $address,PDO $pdo): void
         && (int)$pdo->query('SELECT COUNT(*) FROM attendance_change_log')->fetchColumn()===3
         && $pdo->query('SELECT status FROM attendance_records WHERE student_id=2')->fetchColumn()==='absent',
         'correction preserves identity and stale revision does not overwrite the record');
+    $audit=$pdo->query('SELECT history_policy_id,history_slot_id,changed_by,session_revision FROM attendance_change_log ORDER BY id')->fetchAll(PDO::FETCH_NUM);
+    $expected=static fn(int $revision)=>[(int)$grant['policy_ids'][0],(int)$slots[0],2,$revision];
+    stab_check($audit===[$expected(1),$expected(1),$expected(2)],'R3.4 first entry and correction audit exact policy, slot, actor and resulting revision');
     // A previous live-timetable write can acquire its confirmed identity on the same row.
     $pdo->prepare("INSERT INTO teaching_schedule(id,assignment_id,weekday,shift,period_no) VALUES(23,1,?,'morning',3)")
         ->execute([$weekday]);
@@ -204,6 +222,7 @@ function att_test_request(string $address,PDO $pdo): void
         ->execute([$weekday,$slots[0]]);
     $bridged=(int)$pdo->lastInsertId();
     $bridgeRoute='/teacher/attendance.php?confirmed_slot='.$bridged.'&date='.$lesson;
+    att_test_access($pdo,1,$lesson,[2]);
     $bridgeEntry=['_csrf'=>$teacher->csrf($bridgeRoute),'_attendance_date'=>$lesson,'_session_revision'=>'0','statuses'=>[1=>'present',2=>'present']];
     $pdo->exec("CREATE TRIGGER att001_test_rollback BEFORE INSERT ON attendance_change_log FOR EACH ROW
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic rollback'");
@@ -277,6 +296,8 @@ function att_test_request(string $address,PDO $pdo): void
     stab_check($check30($complete)[0]===302,'all 30 pupils and both lessons can be approved in bulk');
     $firstSlot=(int)$pdo->query('SELECT z.id FROM attendance_timetable_slots z JOIN attendance_timetable_ranges r ON r.id=z.range_id
         WHERE r.class_id=3 AND z.period_no=1')->fetchColumn();
+    att_test_access($pdo,3,$lesson,[2]);
+    att_test_access($pdo,3,$date->modify('-7 days')->format('Y-m-d'),[2]);
     [$status,$body]=$teacher->request("/teacher/attendance.php?confirmed_slot=$firstSlot&date=$lesson");
     preg_match_all('/name="statuses\[(\d+)\]"/',$body,$rendered);
     $recorded=$pdo->query('SELECT i.student_id FROM attendance_roster_intervals i JOIN attendance_roster_ranges r ON r.id=i.range_id
@@ -439,6 +460,7 @@ function att_test_request(string $address,PDO $pdo): void
         VALUES($rangeId,12,1,'Legacy class',4,$weekday,'morning',1)");
     $legacySlot = (int)$pdo->lastInsertId();
     $legacyRoute = "/teacher/attendance.php?confirmed_slot=$legacySlot&date=$lesson";
+    att_test_access($pdo,2,$lesson,[4]);
     $send = ['_csrf'=>$outside->csrf('/teacher/attendance.php?confirmed_slot='.$pdo->query('SELECT id FROM attendance_timetable_slots WHERE assignment_id=2 LIMIT 1')->fetchColumn().'&date='.$lesson),
         '_attendance_date'=>$lesson,'_session_revision'=>'0','statuses'=>array_fill_keys(range(201,228),'present')];
     $prior = $lifeSnapshot();
@@ -643,6 +665,7 @@ function att_test_empty_sessions(PDO $pdo, SecHttp $admin, SecHttp $teacher, str
         VALUES(LAST_INSERT_ID(),301,'$previous','$tomorrow'),(LAST_INSERT_ID(),302,'$previous','$tomorrow')");
     foreach (['revision'=>$lesson,'audit'=>$previous] as $case=>$day) {
         $path="/teacher/attendance.php?confirmed_slot=$slot&date=$day";
+        att_test_access($pdo,15,$day,[2]);
         $scope="?class_id=15&date_from=$day&date_to=$day";
         $pdo->exec("INSERT INTO attendance_sessions(assignment_id,session_date,session_no,schedule_id,created_by)
             VALUES(15,'$day',2,$schedule,2)");
@@ -833,6 +856,8 @@ ROUTER);
     att_test_request($address,$pdo);
     att_test_concurrency($pdo,$db,$temp,$root);
     att_test_concurrent_activation($pdo,$address,$temp,$root);
+    require __DIR__."/attendance_r34.php";
+    r34_teacher($pdo,$address,$temp);
 } finally {
     if (is_resource($server)) { proc_terminate($server); proc_close($server); }
     $pdo->exec("DROP DATABASE IF EXISTS `$db`");

@@ -80,7 +80,7 @@ require __DIR__.'/../includes/header.php';
 <a href="<?=e(url($route.'?view='.$key))?>" <?=$key===$tab?'aria-current="page"':''?>><?=e($text)?></a>
 <?php endforeach; ?>
 </nav>
-<p class="ha-note">مرحلهٔ آزمایشی · تصمیم‌ها ذخیره می‌شوند و هنوز دسترسی پنل دبیر را تغییر نمی‌دهند.</p>
+<p class="ha-note">مجوز پس از تأیید برای ثبت و اصلاح همان زنگ در پنل دبیر اعمال می‌شود. لغو یا پایان مهلت، سوابق قبلی را حذف نمی‌کند.</p>
 <?php if (!$ready): ?>
 <section class="card"><h2>بازهٔ گذشته در دسترس نیست</h2>
 <p>آغاز سال جاری باید تأیید شده و پیش از امروز باشد.</p><a class="btn" href="<?=e(url('admin/academic_years.php'))?>">بررسی سال تحصیلی</a></section>

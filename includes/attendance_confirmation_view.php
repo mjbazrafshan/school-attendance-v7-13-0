@@ -73,7 +73,7 @@ $periods = [1,2,3];
 <?php if ($overview): ?>
 <section class="card" id="history-coverage">
 <h2>وضعیت بازه‌های تأییدشده</h2>
-<p>پوشش برنامه و فهرست جداگانه بررسی می‌شود. در تمدید، فقط تاریخ‌های بررسی‌شدهٔ بدون پوشش ثبت می‌شوند.</p>
+<p>وضعیت این بخش فقط پوشش برنامه و فهرست را نشان می‌دهد. تأیید آن‌ها به‌تنهایی مجوز ثبت دبیر نیست. در تمدید، فقط تاریخ‌های بررسی‌شدهٔ بدون پوشش ثبت می‌شوند.</p>
 <p>اختلاف با سوابق تاریخ‌دار یا برنامهٔ جاری نیازمند بررسی با مدرک مدرسه است. این اختلاف ممکن است حاصل انتقال، تغییر برنامه یا کنارگذاری مستند باشد. سوابق قبلی در این صفحه تغییر نمی‌کنند.</p>
 <?php foreach ($overview as $id=>$item):
     $status = attendance_confirmation_status($item['parts'],$from,$until);
@@ -141,7 +141,7 @@ $affected=count(array_unique(array_filter(array_column($issues,0)))); ?>
 <h2>بررسی برنامه و فهرست</h2>
 <p>بازهٔ <?=e(jalali_date_display($from))?> تا <?=e(jalali_date_display($last))?>. همهٔ ردیف‌های پیشنهادی باید تأیید، اصلاح یا با مدرک کنار گذاشته شوند. ردیف بدون تصمیم، فعال‌سازی را متوقف می‌کند.</p>
 <p>اگر برنامه و فهرست کامل‌اند، پس از بررسی از دکمه‌های انتخاب همه استفاده کنید. برای کنارگذاری یا تغییر سوابق، مرجع مدرک مدرسه یا دفتر کلاس را وارد کنید.</p>
-<p>این فرم شواهد کامل کلاس را ثبت می‌کند. انتخاب درس و دبیر برای مجوز جداگانه در این نسخه در دسترس نیست.</p>
+<p>این فرم شواهد کامل کلاس را ثبت می‌کند. برای اجازهٔ ثبت و اصلاح دبیر، پس از تأیید به «مدیریت مجوز حضور گذشته» بروید.</p>
 </section>
 <?php foreach ($preview as $item):
     $id = (int)$item['class']['id'];
@@ -258,7 +258,7 @@ $affected=count(array_unique(array_filter(array_column($issues,0)))); ?>
 </select></div>
 <div class="history-field" data-source-reference><label for="history-source-ref">عنوان یا مرجع مدرک</label><input id="history-source-ref" class="filter-control" name="source_ref" maxlength="180" value="<?=e($sourceRef)?>"></div>
 <div class="history-field"><label for="history-reason">دلیل</label><select id="history-reason" name="reason_type" class="filter-control">
-<?php foreach (['activation'=>'فعال‌سازی ثبت گذشته','change'=>'تغییر برنامه یا فهرست','missing'=>'تکمیل سوابق بررسی‌شده'] as $key=>$label): ?><option value="<?=$key?>" <?=$reasonType===$key?'selected':''?>><?=e($label)?></option><?php endforeach; ?>
+<?php foreach (['activation'=>'تأیید برنامه و فهرست گذشته','change'=>'تغییر برنامه یا فهرست','missing'=>'تکمیل سوابق بررسی‌شده'] as $key=>$label): ?><option value="<?=$key?>" <?=$reasonType===$key?'selected':''?>><?=e($label)?></option><?php endforeach; ?>
 </select></div>
 <details class="history-advanced history-wide" <?=$kind!=='both'?'open':''?>><summary>تأیید جداگانهٔ برنامه یا فهرست</summary>
 <div class="history-field"><label for="history-kind">دامنهٔ تأیید</label><select name="kind" id="history-kind" class="filter-control">

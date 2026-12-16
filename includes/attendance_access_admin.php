@@ -3,7 +3,6 @@ declare(strict_types=1);
 
 require_once __DIR__.'/attendance_history_access.php';
 
-const HISTORY_ACTIONS=['add'=>'افزودن مجوز','extend'=>'تمدید','revoke'=>'لغو انتخابی','close'=>'بستن کامل'];
 const HISTORY_FILTERS=['classes'=>'کلاس‌ها','subjects'=>'درس‌ها','teachers'=>'دبیران'];
 
 function history_choices(PDO $db,int $year): array
@@ -48,11 +47,6 @@ function history_pair_label(array $row,array $classes): string
 {
     return $classes[$row['class_id']].' · '.$row['subject_label'].' · '.$row['teacher_name'].' · '.
         school_slot_label((int)$row['weekday'],$row['shift'],(int)$row['period_no']);
-}
-
-function history_decision_reason(string $action): string
-{
-    return HISTORY_ACTIONS[$action].' برای ثبت و اصلاح حضور گذشته';
 }
 
 function history_preview_admin(PDO $db,int $actor,array $year,array $choices,array $pairs,array $values): array
@@ -138,40 +132,6 @@ function history_preview_admin(PDO $db,int $actor,array $year,array $choices,arr
         }
     }
     return compact('plan','action','start','last','deadline','selected','counts','warnings','changes');
-}
-
-/** Display only. Never use an older grant to authorize entry.
- * Compare the last grant with the FIRST covering replacement that omitted it.
- * A later expiry cannot erase an earlier withdrawal, nor can a later close
- * turn an already elapsed deadline into a revocation.
- */
-function history_omission_status(PDO $db,array $decision): array
-{
-    $q=$db->prepare('SELECT g.expires_at_utc,g.access_epoch,u.history_access_epoch,
-            replacement.created_at_utc,replacement.mode,replacement.origin,replacement.reason
-        FROM attendance_history_access_grants g
-        JOIN users u ON u.id=g.teacher_id
-        JOIN attendance_history_access_policies prior ON prior.id=g.policy_id
-        JOIN attendance_history_access_policies replacement
-          ON replacement.class_id=prior.class_id AND replacement.academic_year_id=prior.academic_year_id
-         AND replacement.id>prior.id AND replacement.id<=?
-         AND replacement.valid_from<=? AND replacement.valid_until>?
-        WHERE prior.academic_year_id=? AND prior.class_id=? AND prior.valid_from<=? AND prior.valid_until>?
-          AND g.slot_id=? AND g.teacher_id=?
-        ORDER BY prior.id DESC,replacement.id ASC LIMIT 1');
-    $day=$decision['lesson_date'];
-    $q->execute([$decision['history_policy_id'],$day,$day,$decision['academic_year_id'],$decision['class_id'],
-        $day,$day,$decision['history_slot_id'],$decision['teacher_id']]);
-    $row=$q->fetch(PDO::FETCH_ASSOC);
-    if ($row && $row['expires_at_utc']!==null && $row['expires_at_utc']<=$row['created_at_utc']) {
-        return ['منقضی',$row['expires_at_utc']];
-    }
-    // There is no separate per-grant revocation event. Do not infer one from absence alone.
-    if ($row && $row['origin']==='operator' && $row['access_epoch']===$row['history_access_epoch']
-        && ($row['mode']==='closed' || $row['reason']===history_decision_reason('revoke'))) {
-        return ['لغوشده',null];
-    }
-    return ['فاقد مجوز معتبر',null];
 }
 
 function history_deadline_label(string $state,?string $expiry): ?string
