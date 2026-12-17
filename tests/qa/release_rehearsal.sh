@@ -19,7 +19,9 @@ python3 -B "$root/tests/qa/prepare_release_rehearsal.py" "$REL_WORK" "$@"
 rel_php() {
     local config="${@: -1}"
     [[ $config == --environment=* ]] || return 2
-    exec "$REL_PHP" "$REL_ROOT/tests/qa/release_rehearsal.php" "${config#--environment=}" "$REL_WORK"
+    "$REL_PHP" "$REL_ROOT/tests/qa/release_rehearsal.php" "${config#--environment=}" "$REL_WORK"
 }
 export -f rel_php
-QA_PHP_BIN=rel_php "$root/tools/qa_disposable.sh" release-rehearsal
+service=()
+if [[ -n ${QA_SERVICE:-} ]]; then service=(--service "$QA_SERVICE"); fi
+QA_PHP_BIN=rel_php "$root/tools/qa_disposable.sh" "${service[@]}" release-rehearsal

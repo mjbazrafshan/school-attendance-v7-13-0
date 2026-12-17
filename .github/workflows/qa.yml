@@ -78,6 +78,29 @@ jobs:
           TMPDIR="$QA_CI_TEMP" QA_PHP_BIN=qa_php ./tools/qa_disposable.sh --service "$QA_SERVICE" \
             full --json="$QA_CI_TEMP/reports/qa.json"
 
+      - name: Require packaged FULL install, 81-to-83 upgrade, recovery and activation
+        env:
+          QA_SERVICE: ${{ job.services.mariadb.id }}
+        run: |
+          export QA_CI_ROOT="$GITHUB_WORKSPACE"
+          export QA_CI_TEMP="$RUNNER_TEMP/school-qa"
+          install -d -m 700 "$QA_CI_TEMP" "$QA_CI_TEMP/reports"
+          qa_php() {
+            exec docker run --rm --init --network host --user "$(id -u):$(id -g)" \
+              --mount "type=bind,src=$QA_CI_ROOT,dst=$QA_CI_ROOT,readonly" \
+              --mount "type=bind,src=$QA_CI_TEMP,dst=$QA_CI_TEMP" \
+              -e "TMPDIR=$QA_CI_TEMP" --workdir "$QA_CI_ROOT" school-qa-php php "$@"
+          }
+          export -f qa_php
+          rc="$QA_CI_TEMP/rc"
+          mkdir "$rc"
+          sha=$(git rev-parse HEAD)
+          build=(python3 -B tools/build_release.py build --source "$sha" --expect-version 7.13.0)
+          "${build[@]}" --type full --output-dir "$rc/full" > "$rc/full.json"
+          "${build[@]}" --type update --base 8720361b75131189f0542a9572d96a4072dd3ea8 --output-dir "$rc/update" > "$rc/update.json"
+          TMPDIR="$QA_CI_TEMP" QA_PHP_BIN=qa_php ./tests/qa/release_rehearsal.sh \
+            "$rc"/full/*-RC-FULL.zip "$rc"/update/*-RC-UPDATE.zip "$sha" - "$rc"/update/*-RC-MIGRATION.zip
+
       - name: Upload sanitized report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

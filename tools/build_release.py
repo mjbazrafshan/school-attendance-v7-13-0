@@ -20,7 +20,8 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 LABEL = "TEST BUILD — NOT APPROVED FOR PRODUCTION"
-RC_VERSION = "7.12.0"
+PREVIOUS_RC = "7.12.0"
+RC_VERSION = "7.13.0"
 RC_LABEL = "INTERNAL RELEASE CANDIDATE — NOT APPROVED FOR PRODUCTION"
 RC_GUIDES = {"docs/DEPLOYMENT_7.12.0_FA.md", "docs/RELEASE_NOTES_7.12.0_FA.md", "docs/HOST_PREFLIGHT_FA.md"}
 FORMAT = 1
@@ -29,8 +30,8 @@ R35_SCHEMA = "4ea10933b474538736d157ad55ba91d7e6817bf5a37ed53b541f8418d940d77b"
 R35_TARGET = "13ab250bc4e23e49f909596de0323c2d870ced1c1d00749273202eaa16424be5"
 R35_SQL = "database/upgrade_att_r31.sql"
 R35_SQL_HASH = "b2eaffbdc31e11ec607b9c90b20fd7843b942990be95c7995497a57e7feb004f"
-R35_GUIDE = "docs/DEPLOYMENT_R35_B_FA.md"
-R35_ARCHIVE = "R35-B-TEST-BUILD-MIGRATION.zip"
+R35_GUIDE = "docs/DEPLOYMENT_7.13.0_FA.md"
+R35_ARCHIVE = "school-attendance-7.13.0-RC-MIGRATION.zip"
 OLD_BASE = "524a0140025bd92a76c64ba34651e46f20bbbdb0"
 SCHEMA = "database/schema.sql"
 SCHEMA_HASH = "d43ec2312caee5cfaee70a6e13c098b4c0a7dad95537e5a85efc5a259effa9f3"
@@ -310,7 +311,7 @@ def app_version(source: Source, expected: str | None) -> str:
 
 
 def release_label(version: str) -> str:
-    return RC_LABEL if version == RC_VERSION else LABEL
+    return RC_LABEL if version == PREVIOUS_RC else LABEL
 
 
 def attendance_migration(source: Source) -> tuple[dict, bytes]:
@@ -340,11 +341,11 @@ def attendance_migration(source: Source) -> tuple[dict, bytes]:
         "ATTENDANCE_HISTORY_ADMIN_FA.md": payload_file(source, ATT001_GUIDE),
         "TEST-BUILD.txt": (label + "\n").encode(),
     }
-    if version == RC_VERSION:
+    if version == PREVIOUS_RC:
         base = Source(OLD_BASE)
         files["source-runtime-sha256.json"] = json_bytes({path: sha(base.read(path)) for path in runtime(base, historical=True)})
     artifact = (f"school-attendance-{version}-MIGRATION.zip"
-                if version == RC_VERSION and git("cat-file", "-t", source.tree).strip() == b"commit" else ATT001_ARTIFACT)
+                if version == PREVIOUS_RC and git("cat-file", "-t", source.tree).strip() == b"commit" else ATT001_ARTIFACT)
     return seal_migration(source, files, OLD_BASE, version, label, states, sql, manifest, artifact)
 
 
@@ -359,15 +360,18 @@ def r35_migration(source: Source) -> tuple[dict, bytes]:
         raise ReleaseError("Incomplete R3.5 runtime inventory")
     files = {
         Path(path).name: payload_file(source, path)
-        for path in (R35_SQL, R35_GUIDE, ATT001_RUNNER, "tools/att_r31_migrate.php", "tools/att_r35_migrate.php",
+        for path in (R35_SQL, R35_GUIDE, "docs/RECOVERY_7.13.0_FA.md", "tools/att_r35_host.php", ATT001_RUNNER, "tools/att_r31_migrate.php", "tools/att_r35_migrate.php",
                      "includes/att001_schema.php", "includes/recovery_maintenance.php", "includes/export_temp_files.php",
                      "includes/data_transfer.php", "includes/csv_export.php", "includes/jalali_calendar.php",
                      "includes/attendance_history.php", "includes/schedule_helpers.php", "includes/attendance_history_access.php")
     }
     for prefix, inventory in (("source-", before), ("", after)):
         files[prefix+"runtime-sha256.json"] = json_bytes({name: sha(data) for name, data in inventory.items()})
-    files["TEST-BUILD.txt"] = (LABEL + "\n").encode()
-    return seal_migration(source, files, R35_BASE, app_version(source, RC_VERSION), LABEL,
+    files["source-81.sql"] = payload_file(base, SCHEMA)
+    if sha(files["source-81.sql"]) != ATT001_TARGET_SCHEMA:
+        raise ReleaseError("Wrong recovery source")
+    files["RELEASE-CANDIDATE.txt"] = (RC_LABEL + "\n").encode()
+    return seal_migration(source, files, R35_BASE, app_version(source, RC_VERSION), RC_LABEL,
                           [ATT001_TARGET_FINGERPRINT, R35_TARGET], sql, files["att_r31_migrate.php"], R35_ARCHIVE)
 
 
@@ -441,8 +445,10 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
     source = Source(tree or commit)
     version = app_version(source, args.expect_version)
     r35 = R35_SQL in source.entries
-    label = LABEL if r35 else release_label(version)
+    label = RC_LABEL if r35 else release_label(version)
     current = runtime(source)
+    if version == RC_VERSION and not r35:
+        raise ReleaseError("Missing required 7.13.0 migration")
     if r35:
         if version != RC_VERSION or sha(source.read(SCHEMA)) != R35_SCHEMA or sha(source.read(R35_SQL)) != R35_SQL_HASH:
             raise ReleaseError("R3.5 requires approved schema and version")
@@ -472,8 +478,8 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
             raise ReleaseError("UPDATE base and target are identical")
         base = Source(base_commit)
         migration = migration_policy(source, base, base_commit)
-        base_version = "7.11.4.4" if version == RC_VERSION and migration == "att001-separate-required-migration" else version
-        app_version(base, base_version)
+        base_version = "7.11.4.4" if version == PREVIOUS_RC and migration == "att001-separate-required-migration" else version
+        app_version(base, PREVIOUS_RC if r35 else base_version)
         previous = runtime(base, historical=True)
         if base_commit == OLD_BASE:
             previous.update({path: base.read(path) for path in TEMPLATE_HEADERS})
@@ -492,10 +498,11 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
     if ATT001_SQL in source.entries:
         current.update({path: payload_file(source,path) for path in (ATT001_GUIDE, ATT001_TEACHER_GUIDE)})
     if r35:
-        for guide in (R35_GUIDE, "docs/ATTENDANCE_HISTORY_LIFECYCLE_FA.md"):
+        for guide in (R35_GUIDE, "docs/ATTENDANCE_HISTORY_LIFECYCLE_FA.md", "docs/RECOVERY_7.13.0_FA.md",
+                      "docs/OWNER_CHECKLIST_7.13.0_FA.md", "docs/RELEASE_NOTES_7.13.0_FA.md"):
             current[guide] = payload_file(source, guide)
         check_guide_links(current, ATT001_GUIDE)
-    elif version == RC_VERSION:
+    elif version == PREVIOUS_RC:
         current.update({path: payload_file(source, path) for path in RC_GUIDES})
 
     if "includes/recovery_maintenance.php" in source.entries or RECOVERY_GUIDES & source.entries.keys():
@@ -528,16 +535,16 @@ def package(args) -> tuple[dict, dict[str, bytes]]:
             raise ReleaseError("Unrecognized ATT-001 target schema")
         if args.type == "update":
             metadata["required_migration"], _ = attendance_migration(source)
-        if version == RC_VERSION:
+        if version == PREVIOUS_RC:
             states = json.loads(source.read(ATT001_MANIFEST))["schema_sha256"]
             metadata.update(source_schema_sha256=states[0], target_schema_sha256=states[-1],
                             historical_update_base_commit=OLD_BASE)
     if r35:
-        for path, data in current.items():
+        for path in current:
             if path.startswith("docs/"):
-                current[path] = data.replace(RC_LABEL.encode(), LABEL.encode())
+                check_guide_links(current, path)
     current["RELEASE-METADATA.json"] = json_bytes(metadata)
-    current["TEST-BUILD.txt"] = (
+    current["RELEASE-CANDIDATE.txt" if r35 else "TEST-BUILD.txt"] = (
         f"{label}\n\nPackage type: {args.type.upper()}\n"
         "Read RELEASE-METADATA.json and follow the installation or upgrade guide for synthetic staging only.\n"
         "Verify the archive SHA256 before extracting. Review obsolete files separately; do not delete them automatically.\n"
@@ -645,7 +652,9 @@ def main() -> int:
         if args.command == "build":
             identity = ("candidate-" + args.candidate_tree[:12]) if args.candidate_tree else ("commit-" + args.source[:12])
             name = f"school-attendance-{args.expect_version}-TEST-BUILD-{identity}-{args.type.upper()}.zip"
-            if metadata["label"] == RC_LABEL and not args.candidate_tree:
+            if args.expect_version == RC_VERSION:
+                name = f"school-attendance-{RC_VERSION}-RC-{args.type.upper()}.zip"
+            elif metadata["label"] == RC_LABEL and not args.candidate_tree:
                 name = f"school-attendance-{args.expect_version}-{args.type.upper()}.zip"
             target = new_directory(args.output_dir)
             outputs = {

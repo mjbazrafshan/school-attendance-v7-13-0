@@ -264,7 +264,25 @@ function rel_operator(string $work,string $action,string $app,?string $checkpoin
 {
     $cli=is_file("$work/migration/att_r35_migrate.php")?'att_r35_migrate.php':'att001_migrate.php';
     $command = [PHP_BINARY,"$work/migration/$cli",$action,$app];
+    if (isset($GLOBALS['relOwner'])) {
+        $plan=$GLOBALS['relOwner'];
+        $plan['authorize']=$action.':'.($GLOBALS['relPin']??'');
+        file_put_contents("$work/owner.json",json_encode($plan,JSON_THROW_ON_ERROR));
+        chmod("$work/owner.json",0600);
+        array_splice($command,2,0,['--host',"$work/owner.json"]);
+    }
     if ($checkpoint!==null) $command[]=$checkpoint;
+    if (isset($GLOBALS['relOwner']) && $action==='preflight') {
+        $process=proc_open($command,[0=>STDIN,1=>['pipe','w'],2=>STDERR],$pipes);
+        $line=stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        $code=proc_close($process);
+        if ($code===0 && preg_match('/"owner_pin":"([0-9a-f]{64})"/',$line,$match)) {
+            $GLOBALS['relPin']=$match[1];
+            echo "PASS read-only host preflight and destination binding\n";
+        }
+        return $code;
+    }
     $process = proc_open($command,[0=>STDIN,1=>STDOUT,2=>STDERR],$pipes);
     if (!is_resource($process)) throw new RuntimeException('Cannot launch packaged migration.');
     return proc_close($process);
@@ -537,7 +555,7 @@ try {
             $updates = rel_hashes("$work/update");
             foreach ($updates as $name => $hash) {
                 if ($r35 && str_starts_with($name,'docs/')) continue;
-                if (in_array($name, ['PACKAGE-MANIFEST.json', 'RELEASE-METADATA.json', 'TEST-BUILD.txt'], true)) continue;
+                if (in_array($name, ['PACKAGE-MANIFEST.json', 'RELEASE-METADATA.json', 'TEST-BUILD.txt', 'RELEASE-CANDIDATE.txt'], true)) continue;
                 if (str_ends_with($name, '.sql') || in_array($name, ['create_admin.php', 'config/config.php'], true)) {
                     throw new RuntimeException('Unexpected UPDATE member');
                 }

@@ -4,7 +4,7 @@
 
 ## ورودی و فرمان‌ها
 
-سازندهٔ `tools/build_release.py` Git و Python 3.10+ با zlib می‌خواهد و فایل‌ها را از blob و tree دقیق Git می‌خواند. نامزد داخلی جاری `7.12.0` است. نمونه‌های تاریخی بخش بعد مربوط به خط مبنای پیش از ATT-001 و SEC-002 با شناسهٔ `51bf0ae2e8d4219a79e6efc21cabd43c79f4257c` هستند. منشأ UPDATE نامزد جاری `524a0140025bd92a76c64ba34651e46f20bbbdb0` است.
+سازندهٔ `tools/build_release.py` Git و Python 3.10+ با zlib می‌خواهد و فایل‌ها را از blob و tree دقیق Git می‌خواند. نامزد داخلی جاری `7.13.0` است. نمونه‌های تاریخی بخش بعد مربوط به خط مبنای پیش از ATT-001 و SEC-002 با شناسهٔ `51bf0ae2e8d4219a79e6efc21cabd43c79f4257c` هستند. منشأ UPDATE نامزد جاری `8720361b75131189f0542a9572d96a4072dd3ea8` است.
 
 ```bash
 source=51bf0ae2e8d4219a79e6efc21cabd43c79f4257c
@@ -50,11 +50,13 @@ ZIP تک‌دیسکی استاندارد به ترتیب واژه‌نامه‌�
 
 قبل از پذیرش، آزمون‌های سازنده، QA کامل روی ماتریس PHP/MariaDB و نصب و ارتقا با همان ZIPهای بازبینی‌شده اجرا شوند. دو سازندهٔ تاریخی `tools/build_integrated_release.py` و `tools/build_full_from_zip.py` برای بازسازی فرایند قدیمی 7.10.1/7.11.4 نگهداری می‌شوند. [گزارش REL-001](codex/REL-001.md) · [گزارش REL-001-R1](codex/REL-001-R1.md)
 
-## ساخت نامزد داخلی 7.12.0 از کامیت
+## ساخت نامزد داخلی 7.13.0 از کامیت
 
 ```sh
-python3 tools/build_release.py build --type full --source "$COMMIT" --expect-version 7.12.0 --output-dir "$OUTPUT/full"
-python3 tools/build_release.py build --type update --source "$COMMIT" --base 524a0140025bd92a76c64ba34651e46f20bbbdb0 --expect-version 7.12.0 --output-dir "$OUTPUT/update"
+python3 tools/build_release.py build --type full --source "$COMMIT" --expect-version 7.13.0 --output-dir "$OUTPUT/full"
+python3 tools/build_release.py build --type update --source "$COMMIT" --base 8720361b75131189f0542a9572d96a4072dd3ea8 --expect-version 7.13.0 --output-dir "$OUTPUT/update"
 ```
 
-`COMMIT` باید SHA کامل نسخه باشد. ساخت UPDATE، ZIP جداگانهٔ MIGRATION را هم تولید و به هش آن متصل می‌کند. سه ZIP را در دو ساخت مستقل مقایسه کنید و هویت کامیت و ساختار را از متادیتا احراز کنید. برای ارزیابی داخلی از ترتیب واحد و شروط توقف استفاده کنید. [راهنمای نامزد](DEPLOYMENT_7.12.0_FA.md)
+`COMMIT` باید SHA کامل نسخه باشد. ساخت UPDATE، ZIP جداگانهٔ MIGRATION را هم تولید و به هش آن متصل می‌کند. سه ZIP را در دو ساخت مستقل مقایسه کنید و هویت کامیت و ساختار را از متادیتا احراز کنید. برای ارزیابی داخلی از ترتیب واحد و شروط توقف استفاده کنید. [راهنمای نامزد](DEPLOYMENT_7.13.0_FA.md)
+
+پیش از کامیت، در هر دو فرمان `--candidate-tree "$TREE"` را همراه با شناسهٔ کامیت والد در `--source` بدهید. متادیتا در این حالت فقط درخت را به‌عنوان نامزد ثبت می‌کند. بازسازی از کامیت جدید به تطبیق مجدد هش و آزمون نیاز دارد. در هر دو کار CI تمرین کامل نصب، بازگشت، ارتقا و فعال‌سازی روی سه آرشیو الزامی است. خروجی بسته‌ها در CI منتشر نمی‌شود.

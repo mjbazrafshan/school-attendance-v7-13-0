@@ -57,7 +57,7 @@ function rel_r35_upgrade(PDO $pdo,string $db,string $work,array $fresh,string $p
     $root="$work/installed";
     $run=static fn($action,$point=null)=>rel_operator($work,$action,$root,$point);
     $first="$work/first";
-    $second="$work/second";
+    $second="$work/point";
     mkdir($first,0700);
     mkdir($second,0700);
     stab_check(att001_schema_digest($pdo)===ATT001_TARGET_SCHEMA && count(stab_definitions($pdo))===81,'actual release source');
@@ -68,6 +68,9 @@ function rel_r35_upgrade(PDO $pdo,string $db,string $work,array $fresh,string $p
     file_put_contents("$root/teacher/index.php","\n",FILE_APPEND);
     stab_check($run('preflight')!==0,'reject wrong source even at same app version');
     copy("$work/original-index.php","$root/teacher/index.php");
+    $pdo->exec('UPDATE attendance_records SET marked_at=marked_at,student_id=1 WHERE session_id=20 AND student_id=200');
+    stab_check($run('preflight')!==0,'incomplete historical evidence blocks migration');
+    $pdo->exec('UPDATE attendance_records SET marked_at=marked_at,student_id=200 WHERE session_id=20 AND student_id=1');
     stab_check($run('preflight')===0 && transfer_snapshot($pdo)['tables']===$before && rel_hashes($root)===$files,
         'source preflight is read only');
     stab_check($run('checkpoint',$first)!==0 && $run('begin')===0 && $run('checkpoint',$first)===0,'maintenance precedes common checkpoint');
@@ -90,6 +93,25 @@ function rel_r35_upgrade(PDO $pdo,string $db,string $work,array $fresh,string $p
     chmod("$root/config/config.php",0600);
     stab_check($run('recover',$first)===0 && rel_hashes($root)===$files && rel_rows($pdo)===$business &&
         att001_schema_digest($pdo)===ATT001_TARGET_SCHEMA,'81-table backup recovery, config, upload, rules and prior rows');
+    // PHP 8.1 retains the isolated CLI. Exercise owner mode only on a disposable PHP 8.4 fixture.
+    if (PHP_VERSION_ID>=80400) {
+        $scratch=$db.'_r35check';
+        $pdo->exec("CREATE DATABASE `$scratch` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        $GLOBALS['created'][]=$scratch;
+        chmod("$work/migration",0700);
+        $config=require "$root/config/config.php";
+        $meta=json_decode(file_get_contents("$work/migration/RELEASE-METADATA.json"),true,512,JSON_THROW_ON_ERROR);
+        $GLOBALS['relOwner']=['root'=>$root,'webroot'=>$root,'state'=>$work,'uid'=>posix_geteuid(),
+            'host'=>$config['db_host'],'account'=>$config['db_user'],'database'=>$db,'scratch'=>$db,
+            'server'=>$pdo->query('SELECT @@hostname')->fetchColumn(),'tree'=>$meta['source_tree'],
+            'quota_free'=>1,'db_free'=>1073741824,'expires'=>time()+7200,'ingress_closed'=>true,
+            'writers_stopped'=>true,'single_host'=>true,'backup_offsite'=>true];
+        stab_check($run('preflight')!==0,'scratch cannot alias destination');
+        $GLOBALS['relOwner']['scratch']=$scratch;
+        stab_check($run('preflight')!==0,'insufficient account quota');
+        $GLOBALS['relOwner']['quota_free']=1073741824;
+        stab_check($run('begin')!==0 && $run('preflight')===0 && isset($GLOBALS['relPin']),'require explicit authorization');
+    }
     stab_check($run('begin')===0 && $run('checkpoint',$second)===0 && $run('apply',$first)!==0,'old checkpoint cannot be reused');
     $steps=explode(';',file_get_contents("$work/migration/upgrade_att_r31.sql"));
     $pdo->exec($steps[0]);
@@ -137,6 +159,13 @@ function rel_r35_upgrade(PDO $pdo,string $db,string $work,array $fresh,string $p
 
 function rel_r35_verify(PDO $db,string $app,string $work,string $point): void
 {
+    if (isset($GLOBALS['relOwner'])) {
+        $scratch=$GLOBALS['relOwner']['scratch'];
+        $db->exec("UPDATE `$scratch`.finance_student_charges SET amount_toman=1 WHERE id=1");
+        stab_check(rel_operator($work,'verify',$app,$point)!==0,'failed recovery comparison blocks destination');
+        $db->exec("UPDATE `$scratch`.finance_student_charges SET amount_toman=123456 WHERE id=1");
+        stab_check(rel_operator($work,'activate',$app,$point)!==0,'activation needs verification receipt');
+    }
     $db->exec('UPDATE attendance_session_revisions SET revision=3,updated_at=updated_at WHERE session_id=20');
     stab_check(rel_operator($work,'activate',$app,$point)!==0,'session revision drift blocks activation');
     $db->exec('UPDATE attendance_session_revisions SET revision=2,updated_at=updated_at WHERE session_id=20');

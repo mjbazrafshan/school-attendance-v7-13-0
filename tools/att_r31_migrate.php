@@ -12,13 +12,14 @@ const ATT_R31_STATES = [
     ATT_R31_TARGET_SCHEMA,
 ];
 
-/** Disposable QA only. No web, host configuration, entitlement import or activation path. */
+/** Only disposable QA or the exact connection admitted by the packaged CLI. */
 function att_r31_apply(PDO $pdo): int
 {
     if (PHP_SAPI!=='cli' || $pdo->inTransaction()) throw new RuntimeException('An idle QA connection is required.');
     [$db,$user,$fk,$checks] = $pdo->query("SELECT DATABASE(),SUBSTRING_INDEX(CURRENT_USER(),'@',1),
         @@session.foreign_key_checks,@@session.check_constraint_checks")->fetch(PDO::FETCH_NUM);
-    if (!preg_match('/^qa_[a-f0-9]{16}$/D',$user) || !str_starts_with((string)$db,$user.'_') || !$fk || !$checks) {
+    $host=class_exists('R35Host',false) && R35Host::admitted($pdo);
+    if ((!$host && (!preg_match('/^qa_[a-f0-9]{16}$/D',$user) || !str_starts_with((string)$db,$user.'_'))) || !$fk || !$checks) {
         throw new RuntimeException('Expected an isolated QA database with integrity checks enabled.');
     }
     $sql = file_get_contents(is_file(__DIR__.'/upgrade_att_r31.sql') ? __DIR__.'/upgrade_att_r31.sql' : dirname(__DIR__).'/database/upgrade_att_r31.sql');

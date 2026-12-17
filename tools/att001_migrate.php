@@ -112,6 +112,7 @@ function att001_load_checkpoint(string $folder,string $root,PDO $pdo,string $id)
 }
 
 if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
+    if (is_file(__DIR__.'/att_r35_host.php') && is_file(__DIR__.'/PACKAGE-MANIFEST.json')) exit(1);
     if (PHP_SAPI !== 'cli' || !in_array($argc,[3,4],true)) {
         exit("Usage: php att001_migrate.php begin /app | {checkpoint,apply,activate,recover} /app /private/checkpoint-directory\n");
     }

@@ -576,13 +576,14 @@ final class AttendanceHistoryAccess
         return new self(self::uuid(),$actor,$input,self::plan($db,$input,$scope,false));
     }
 
-    /** The only legacy entry point is in the disposable QA harness. No application-config connection. */
+    /** Only the packaged, owner-authorized CLI may use a non-QA connection. */
     private static function sandbox(PDO $db): void
     {
         if (PHP_SAPI!=='cli') throw new LogicException('CLI only');
         [$name,$user,$fk,$checks]=$db->query("SELECT DATABASE(),SUBSTRING_INDEX(CURRENT_USER(),'@',1),
             @@session.foreign_key_checks,@@session.check_constraint_checks")->fetch(PDO::FETCH_NUM);
-        if (!preg_match('/^qa_[a-f0-9]{16}$/D',$user) || !str_starts_with((string)$name,$user.'_')
+        $host=class_exists('R35Host',false) && R35Host::admitted($db);
+        if ((!$host && (!preg_match('/^qa_[a-f0-9]{16}$/D',$user) || !str_starts_with((string)$name,$user.'_')))
             || !$fk || !$checks || !defined('ATT_R31_TARGET_SCHEMA') || att001_schema_digest($db)!==ATT_R31_TARGET_SCHEMA) {
             throw new LogicException('R3.1 disposable database required');
         }
