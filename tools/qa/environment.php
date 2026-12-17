@@ -49,7 +49,7 @@ function qa_database_settings(?string $dir, string $root): array
         $proof = $pdo->query("SELECT proof FROM `$metadata`.ownership WHERE id=1")->fetchColumn();
         $version = $pdo->query('SELECT VERSION()')->fetchColumn();
         if (!is_string($proof) || !hash_equals($settings['proof'], $proof)
-            || !is_string($version) || !preg_match('/\A(10\.11\.\d+)-MariaDB\b/i', $version, $release)) {
+            || !is_string($version) || !preg_match('/\A((?:10\.11|11\.4)\.\d+)-MariaDB\b/i', $version, $release)) {
             return [null, 'database_identity_unverified'];
         }
     } catch (PDOException) {

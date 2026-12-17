@@ -42,10 +42,12 @@ def main():
     args = parser.parse_args()
     target = release.Source(args.source if args.candidate == "-" else args.candidate)
     version = release.app_version(target, None)
+    r35 = release.R35_SQL in target.entries
+    baseline = release.R35_BASE if r35 else release.OLD_BASE
     for package_type, archive in (("full", args.full), ("update", args.update)):
         metadata, expected = release.package(SimpleNamespace(
             type=package_type, source=args.source, candidate_tree=None if args.candidate == "-" else args.candidate,
-            expect_version=version, base=release.OLD_BASE if package_type == "update" else None,
+            expect_version=version, base=baseline if package_type == "update" else None,
         ))
         if archive.stat().st_size > release.TOTAL_LIMIT:
             raise release.ReleaseError("Rehearsal archive exceeds the validation limit")
@@ -61,23 +63,31 @@ def main():
         for guide in release.RC_GUIDES & files.keys():
             release.check_guide_links(files, guide)
         release.write_extracted(args.work / package_type, files)
-    base = release.Source(release.OLD_BASE)
+    base = release.Source(baseline)
     base_files = release.runtime(base, historical=True)
-    for path in release.TEMPLATE_HEADERS.keys() | release.PROTECTIONS:
+    for path in release.PROTECTIONS if r35 else release.TEMPLATE_HEADERS.keys() | release.PROTECTIONS:
         base_files[path] = base.read(path)
     release.write_extracted(args.work / "installed", base_files)
     if release.ATT001_SQL in target.entries:
         migration, expected = release.attendance_migration(target)
         if args.migration is None or args.migration.stat().st_size != len(expected):
-            raise release.ReleaseError("The required separate ATT-001 migration archive is missing")
+            raise release.ReleaseError("The required separate migration archive is missing")
         data = args.migration.read_bytes()
         if data != expected or release.sha(data) != migration["archive_sha256"]:
-            raise release.ReleaseError("The separate ATT-001 migration archive differs")
+            raise release.ReleaseError("The separate migration archive differs")
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             release.write_extracted(args.work / "migration", {name: archive.read(name) for name in archive.namelist()})
-        print("PASS exact separate ATT-001 migration archive")
+        print("PASS exact separate migration archive")
     elif args.migration is not None:
         raise release.ReleaseError("Unexpected migration archive")
+    if r35:
+        if release.sha(base.read(release.SCHEMA)) != release.ATT001_TARGET_SCHEMA:
+            raise release.ReleaseError("Unexpected 81-table source")
+        release.write_extracted(args.work / "sql", {"source.sql": base.read(release.SCHEMA)})
+        (args.work / "runtime.json").write_bytes(release.json_bytes(sorted(release.runtime(target))))
+        (args.work / "expected-version.txt").write_text(version + "\n")
+        print("PASS 81-table source runtime and schema", baseline)
+        return
     history = release.Source(HISTORY).read(release.SCHEMA)
     if hashlib.sha256(history).hexdigest() != HISTORY_SHA256:
         raise release.ReleaseError("Historical rehearsal schema failed its pinned checksum")

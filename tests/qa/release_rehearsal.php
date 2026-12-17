@@ -73,14 +73,15 @@ function rel_check_installed_version(SecHttp $http, string $version): void
 
 function rel_check_historical_attendance(PDO $pdo, string $app, string $work, string $password): void
 {
-    $day = new DateTimeImmutable('-7 days', new DateTimeZone('Asia/Tehran'));
+    $r35=is_file($app.'/includes/attendance_history_access.php');
+    $day = new DateTimeImmutable($r35?'2025-10-04':'-7 days', new DateTimeZone('Asia/Tehran'));
     if ($day->format('w') === '5') $day = $day->modify('-1 day');
     $lesson = $day->format('Y-m-d');
     $start = $day->modify('-9 days')->format('Y-m-d');
     $weekday = ((int)$day->format('w') + 1) % 7;
     $finance = static fn() => array_filter(rel_rows($pdo), static fn($table) => str_starts_with($table, 'finance_'), ARRAY_FILTER_USE_KEY);
     $beforeFinance = $finance();
-    rel_with_server($app, $work, function (SecHttp $admin, string $address) use ($pdo, $password, $lesson, $start, $weekday, $app): void {
+    rel_with_server($app, $work, function (SecHttp $admin, string $address) use ($pdo, $password, $lesson, $start, $weekday, $app, $r35): void {
         $teacher = new SecHttp($address);
         stab_check($admin->login('rel_admin', $password) && $teacher->login('rel_teacher', $password),
             'administrator and teacher authenticate on the activated UPDATE');
@@ -88,7 +89,7 @@ function rel_check_historical_attendance(PDO $pdo, string $app, string $work, st
         [$financeStatus, $beforeBalance] = $admin->request($financeRoute);
         stab_check($financeStatus === 200 && str_contains($beforeBalance, '123456'), 'financial balance is visible before retrospective attendance');
         $year = '/admin/academic_years.php';
-        stab_check($admin->request($year, ['_csrf'=>$admin->csrf($year),'action'=>'confirm_start','id'=>1,'starts_on'=>$start])[0] === 302,
+        if (!$r35) stab_check($admin->request($year, ['_csrf'=>$admin->csrf($year),'action'=>'confirm_start','id'=>1,'starts_on'=>$start])[0] === 302,
             'packaged administrator confirms the school year start');
         $confirmation = '/admin/attendance_history.php';
         $range = ['classes'=>[1], 'from'=>$start, 'last'=>$lesson];
@@ -98,6 +99,11 @@ function rel_check_historical_attendance(PDO $pdo, string $app, string $work, st
                 'plan'=>[['assignment'=>'1','day'=>(string)$weekday,'shift'=>'morning','period'=>'1','co'=>'']],
                 'members'=>[['student'=>'1','start'=>$start,'end'=>$lesson]],
             ]])];
+        if ($r35) {
+            $draft=json_decode($form['review_data'],true);
+            foreach ([2,3] as $student) $draft[1]['members'][]=['student'=>(string)$student,'start'=>$start,'end'=>$lesson];
+            $form['review_data']=json_encode($draft);
+        }
         stab_check($admin->request($confirmation, $form)[0] === 302, 'packaged administrator confirms the historical timetable and roster');
         $slot = (int)$pdo->query('SELECT id FROM attendance_timetable_slots WHERE assignment_id=1')->fetchColumn();
         stab_check($slot > 0, 'synthetic confirmed slot exists');
@@ -115,6 +121,7 @@ function rel_check_historical_attendance(PDO $pdo, string $app, string $work, st
         $route = "/teacher/attendance.php?confirmed_slot=$slot&date=$lesson";
         rel_expect_page($teacher, $route, 'statuses[1]');
         $form = ['_csrf'=>$teacher->csrf($route), '_attendance_date'=>$lesson, '_session_revision'=>'0', 'statuses'=>[1=>'present']];
+        if ($r35) $form['statuses']+=[2=>'present',3=>'absent'];
         stab_check($teacher->request($route, $form)[0] === 302, 'teacher enters packaged historical attendance');
         $form['_session_revision'] = '1';
         $form['statuses'][1] = 'late';
@@ -125,10 +132,24 @@ function rel_check_historical_attendance(PDO $pdo, string $app, string $work, st
         $filters = http_build_query(['class_id'=>1, 'subject_id'=>1, 'period_no'=>1, 'date_from'=>$lesson, 'date_to'=>$lesson]);
         rel_expect_page($admin, '/admin/reports.php?'.$filters, 'REL Synthetic Subject');
         [$code, $csv] = $admin->request('/admin/export_report.php?view=daily&'.$filters);
-        stab_check($code === 200 && str_contains($csv, 'REL Synthetic Subject') && substr_count(trim($csv), "\n") === 1,
+        stab_check($code === 200 && str_contains($csv, 'REL Synthetic Subject') && substr_count(trim($csv), "\n") === ($r35?3:1),
             'packaged detailed report and CSV identify the filtered historical session');
         stab_check(array_slice($admin->request($financeRoute), 0, 2) === [200, $beforeBalance],
             'exported financial balances are unchanged by historical entry and correction');
+        if ($r35) {
+            rel_r35_today($pdo,$teacher,$slot);
+            $co=new SecHttp($address);
+            stab_check($co->login('faculty1',$password),'transferred co-teacher authenticates');
+            $old='/teacher/attendance.php?confirmed_slot=20&date=2025-09-27';
+            $marks=array_fill_keys(range(200,229),'present');
+            $marks[200]='late';
+            $post=['_csrf'=>$co->csrf($old),'_session_revision'=>'2','_attendance_date'=>'2025-09-27','statuses'=>$marks];
+            stab_check($co->request($old,$post)[0]===302 && (int)$pdo->query("SELECT COUNT(*) FROM attendance_change_log l
+                JOIN attendance_history_access_policies p ON l.history_policy_id=p.id
+                WHERE p.origin='legacy_checkpoint' AND l.history_slot_id=20 AND l.session_id=20 AND l.session_revision=3
+                    AND l.changed_by=101 AND l.student_id=200 AND l.new_status='late'")->fetchColumn()===1,
+                'transferred co-teacher corrects the original session under the migrated policy');
+        }
     });
     stab_check($finance() === $beforeFinance, 'persisted financial data are unchanged by historical entry and correction');
 }
@@ -241,7 +262,8 @@ function rel_hashes(string $root): array
 
 function rel_operator(string $work,string $action,string $app,?string $checkpoint=null): int
 {
-    $command = [PHP_BINARY,"$work/migration/att001_migrate.php",$action,$app];
+    $cli=is_file("$work/migration/att_r35_migrate.php")?'att_r35_migrate.php':'att001_migrate.php';
+    $command = [PHP_BINARY,"$work/migration/$cli",$action,$app];
     if ($checkpoint!==null) $command[]=$checkpoint;
     $process = proc_open($command,[0=>STDIN,1=>STDOUT,2=>STDERR],$pipes);
     if (!is_resource($process)) throw new RuntimeException('Cannot launch packaged migration.');
@@ -412,6 +434,11 @@ $pdo = new PDO('mysql:host=127.0.0.1;port=' . $settings['port'] . ';charset=utf8
 ]);
 echo 'Engine ' . $pdo->query('SELECT VERSION()')->fetchColumn() . '; PHP ' . PHP_VERSION . "\n";
 
+$r35=is_file("$work/migration/att_r35_migrate.php");
+if ($r35) {
+    require_once __DIR__.'/release_r35.php';
+    require_once "$work/migration/att001_schema.php";
+}
 $migrationRequired = is_dir("$work/migration");
 $expectedVersion = trim(file_get_contents("$work/expected-version.txt"));
 $created = [];
@@ -429,7 +456,8 @@ try {
             $sql = file_get_contents("$full/database/schema.sql");
             stab_sql($pdo, $sql);
             $freshDefinitions = stab_definitions($pdo);
-            stab_check(count($freshDefinitions) === ($migrationRequired ? 81 : 76), 'packaged schema creates all expected tables');
+            if ($r35) stab_check(att001_schema_digest($pdo)===ATT_R31_TARGET_SCHEMA,'FULL approved R3.1 fingerprint');
+            stab_check(count($freshDefinitions) === ($r35 ? 83 : ($migrationRequired ? 81 : 76)), 'packaged schema creates all expected tables');
             try {
                 stab_sql($pdo, $sql);
                 throw new RuntimeException('Repeated schema import unexpectedly succeeded');
@@ -466,7 +494,8 @@ try {
             });
         } else {
             // Provision the historical staging fixture before seeding data or applying the UPDATE.
-            for ($i = 0; $i <= 8; $i++) stab_sql($pdo, file_get_contents(sprintf('%s/sql/%02d.sql', $work, $i)));
+            if ($r35) stab_sql($pdo,file_get_contents("$work/sql/source.sql"));
+            else for ($i = 0; $i <= 8; $i++) stab_sql($pdo, file_get_contents(sprintf('%s/sql/%02d.sql', $work, $i)));
             $checks = stab_definitions($pdo); // Read-only compatibility preflight.
             if (!$migrationRequired) {
                 stab_check($checks === $freshDefinitions, 'read-only preflight matches packaged schema, indexes and constraints');
@@ -475,7 +504,8 @@ try {
             rel_config($installed, $settings, $db, '');
             $date = (new DateTimeImmutable('now', new DateTimeZone('Asia/Tehran')))->format('Y-m-d');
             rel_seed($pdo, $password, $date);
-            $withFinancePolicy=is_file("$work/update/admin/finance_charge_review.php");
+            if ($r35) rel_r35_population($pdo,$password);
+            $withFinancePolicy=$r35 || is_file("$work/update/admin/finance_charge_review.php");
             if ($withFinancePolicy) $pdo->exec('UPDATE finance_settings SET enabled=1 WHERE id=1');
             mkdir("$installed/uploads", 0700);
             file_put_contents("$installed/uploads/synthetic.txt", 'Preserve this synthetic upload.');
@@ -492,7 +522,7 @@ try {
             }
 
             if ($migrationRequired) {
-                $activation = rel_rehearse_migration($pdo,$db,$work,$freshDefinitions,$password);
+                $activation = $r35 ? rel_r35_upgrade($pdo,$db,$work,$freshDefinitions,$password) : rel_rehearse_migration($pdo,$db,$work,$freshDefinitions,$password);
                 $checks = stab_definitions($pdo);
             }
             $beforeRows = rel_rows($pdo);
@@ -506,6 +536,7 @@ try {
             $beforeFiles = rel_hashes($installed);
             $updates = rel_hashes("$work/update");
             foreach ($updates as $name => $hash) {
+                if ($r35 && str_starts_with($name,'docs/')) continue;
                 if (in_array($name, ['PACKAGE-MANIFEST.json', 'RELEASE-METADATA.json', 'TEST-BUILD.txt'], true)) continue;
                 if (str_ends_with($name, '.sql') || in_array($name, ['create_admin.php', 'config/config.php'], true)) {
                     throw new RuntimeException('Unexpected UPDATE member');
@@ -535,6 +566,7 @@ try {
 
             if ($migrationRequired) {
                 rel_with_server($installed,$work,fn(SecHttp $http)=>rel_reject_cutover($http,'target schema awaiting activation'));
+                if ($r35) rel_r35_verify($pdo,$installed,$work,$activation);
                 stab_check(rel_operator($work,'activate',$installed,$activation)===0,'verified target runtime and schema explicitly reopen admission');
             }
 

@@ -589,7 +589,7 @@ final class AttendanceHistoryAccess
     }
 
     /** Reference keys and session facts come from an independent R3.0 enumeration in QA. */
-    public static function legacyPreview(PDO $db, array $reference, string $checkpoint): self
+    public static function legacyPreview(PDO $db, array $reference, string $checkpoint, ?string $cutoff=null, ?string $operation=null): self
     {
         self::sandbox($db);
         [$utc,$today]=self::clock($db);
@@ -599,11 +599,15 @@ final class AttendanceHistoryAccess
             'from'=>$year['starts_on'],'until'=>min($today,attendance_history_year_end($year['starts_on'])),
             'reason'=>'تمرین انتقال آزمایشی','evidence_ref'=>$checkpoint]);
         $input['action']='legacy';
-        $input['cutoff_utc']=$utc;
+        if ($cutoff!==null && (!self::validDate($cutoff,'Y-m-d H:i:s.u') || $cutoff>$utc ||
+            (new DateTimeImmutable($cutoff,new DateTimeZone('UTC')))->setTimezone(new DateTimeZone('Asia/Tehran'))->format('Y-m-d')!==$today)) {
+            throw new AttendanceHistoryError('زمان برش معتبر نیست.');
+        }
+        $input['cutoff_utc']=$cutoff??$utc;
         ksort($reference);
         $input['reference']=$reference;
         $plan=self::plan($db,$input,self::scope($db,$input,null,false),false);
-        return new self(self::uuid(),null,$input,$plan);
+        return new self($operation??self::uuid(),null,$input,$plan);
     }
 
     private function rows(): array
@@ -689,12 +693,20 @@ final class AttendanceHistoryAccess
             $target[implode(':',$key)]=[$d['operation'],$d['session_id'],$d['session_revision'],$d['roster_sha256']];
         }
         ksort($target);
-        if ($this->input['reference']!==$target) throw new AttendanceHistoryError('مجموعهٔ دقیق حقوق یا شواهد جلسه تغییر کرده است.');
+        $source=$this->input['reference'];
+        if ($source!==$target) {
+            $missing=count(array_diff_key($source,$target));
+            $extra=count(array_diff_key($target,$source));
+            $changed=count(array_filter(array_intersect_key($source,$target),
+                static fn($v,$k)=>$target[$k]!==$v,ARRAY_FILTER_USE_BOTH));
+            error_log("legacy comparison missing=$missing extra=$extra changed=$changed");
+            throw new AttendanceHistoryError('مجموعهٔ دقیق حقوق یا شواهد جلسه تغییر کرده است.');
+        }
         return ['source'=>count($this->input['reference']),'target'=>count($target),'sha256'=>self::digest($target)];
     }
 
     /** One transaction for the whole request. No attendance, roster, session, or charge writes. */
-    public function apply(PDO $db, ?int $actor, bool $confirmReduction=false): array
+    public function apply(PDO $db, ?int $actor, bool $confirmReduction=false, bool $verifyLegacyOnly=false): array
     {
         if ($actor!==$this->actor || $db->inTransaction()) throw new LogicException('Invalid actor or connection state');
         if ($this->preview['requires_confirmation'] && !$confirmReduction) throw new AttendanceHistoryError('کاهش دسترسی را تأیید کنید.');
@@ -706,6 +718,9 @@ final class AttendanceHistoryAccess
         try {
             $scope=self::scope($db,$this->input,$actor,true);
             $ids=$this->existing($db,$rows);
+            if ($verifyLegacyOnly && ($actor!==null || (!$ids && $rows))) {
+                throw new AttendanceHistoryError('تصمیم‌های انتقال کامل نیستند.');
+            }
             $replay=(bool)$ids;
             if (!$replay || $actor===null) {
                 $plan=self::plan($db,$this->input,$scope,true);

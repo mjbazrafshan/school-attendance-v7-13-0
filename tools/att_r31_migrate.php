@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-require_once dirname(__DIR__).'/includes/att001_schema.php';
+require_once is_file(__DIR__.'/att001_schema.php') ? __DIR__.'/att001_schema.php' : dirname(__DIR__).'/includes/att001_schema.php';
 
 // Ordered SHOW CREATE TABLE digests. The original ATT-001 plan still ends at 81 tables.
 const ATT_R31_STATES = [
@@ -21,7 +21,7 @@ function att_r31_apply(PDO $pdo): int
     if (!preg_match('/^qa_[a-f0-9]{16}$/D',$user) || !str_starts_with((string)$db,$user.'_') || !$fk || !$checks) {
         throw new RuntimeException('Expected an isolated QA database with integrity checks enabled.');
     }
-    $sql = file_get_contents(dirname(__DIR__).'/database/upgrade_att_r31.sql');
+    $sql = file_get_contents(is_file(__DIR__.'/upgrade_att_r31.sql') ? __DIR__.'/upgrade_att_r31.sql' : dirname(__DIR__).'/database/upgrade_att_r31.sql');
     if (hash('sha256',$sql)!=='b2eaffbdc31e11ec607b9c90b20fd7843b942990be95c7995497a57e7feb004f') {
         throw new RuntimeException('Unexpected R3.1 migration checksum.');
     }
